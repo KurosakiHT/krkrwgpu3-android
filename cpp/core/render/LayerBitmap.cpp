@@ -634,7 +634,7 @@ bool iTVPBaseBitmap::CopyRect(
 //---------------------------------------------------------------------------
 bool iTVPBaseBitmap::Copy9Patch(const iTVPBaseBitmap* ref, tTVPRect& margin)
 {
-    if (!Is32BPP())
+    if (!Is32BPP() || !ref->Is32BPP())
         return false;
 
     tjs_int w = ref->GetWidth();
@@ -648,64 +648,8 @@ bool iTVPBaseBitmap::Copy9Patch(const iTVPBaseBitmap* ref, tTVPRect& margin)
     if (dw < (w - 2) || dh < (h - 2))
         return false;
 
-    if (!TVPGetRenderManager()->IsSoftware())
-    {
-        static iTVPRenderMethod* method = TVPGetRenderManager()->GetRenderMethod("Copy");
-        iTVPTexture2D* reftex = GetTexture();
-        tTVPRect rcdest(0, 0, dw, dh);
-        iTVPTexture2D* dsttex = GetTextureForRender(method->IsBlendTarget(), &rcdest);
-        tRenderTexRectArray::Element src_tex;
-        tRenderTexRectArray srctex(&src_tex, 1);
-        src_tex.first = ref->GetTexture();
-        if (margin.top > 0)
-        {
-            src_tex.second.top = 0;
-            src_tex.second.bottom = margin.top;
-            tTVPRect rect(0, 0, 0, margin.top);
-            if (margin.left > 0)
-            { // LT
-                src_tex.second.left = 0;
-                src_tex.second.right = margin.left;
-                rect.left = 0;
-                rect.bottom = margin.left;
-                TVPGetRenderManager()->OperateRect(method, dsttex, reftex, rect, srctex);
-            }
-            if (margin.get_width() > 0)
-            { // T
-                src_tex.second.left = margin.left;
-                src_tex.second.right = margin.right;
-                TVPGetRenderManager()->OperateRect(
-                    method, dsttex, reftex, tTVPRect(margin.left, 0, dw - margin.right, margin.top),
-                    srctex);
-            }
-            if (margin.right < w)
-            { // RT
-                src_tex.second.left = margin.right;
-                src_tex.second.right = w;
-                TVPGetRenderManager()->OperateRect(
-                    method, dsttex, reftex, tTVPRect(dw - margin.right, 0, dw, margin.top), srctex);
-            }
-        }
-        if (margin.get_height() > 0)
-        {
-            if (margin.left > 0)
-            { // L
-                src_tex.second.left = 0;
-                src_tex.second.top = margin.top;
-                src_tex.second.right = margin.left;
-                src_tex.second.bottom = margin.bottom;
-                TVPGetRenderManager()->OperateRect(
-                    method, dsttex, reftex,
-                    tTVPRect(0, margin.top, margin.left, dh - margin.bottom), srctex);
-            }
-            if (margin.get_width() > 0)
-            { // C
-                ;
-            }
-        }
-        return false; // TODO implement universal version
-    }
-
+    // GPU-backed bitmaps synchronize scanlines too. Decode the marker frame
+    // before using the output margins and copy only the interior on every backend.
     const tjs_uint32* src = (const tjs_uint32*)ref->GetScanLine(0);
     const tjs_uint32* srcbottom = (const tjs_uint32*)ref->GetScanLine(h - 1);
     if (!src || !srcbottom)

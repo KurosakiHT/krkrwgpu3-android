@@ -13,7 +13,7 @@ const MAX_BIND_CACHE: usize = 1024;
 pub(crate) const MAX_VERTICES: u32 = 1 << 16;
 pub(crate) const MAX_INDICES: u32 = 1 << 18;
 const MAX_MESH_PIPELINE_CACHE: usize = 2048;
-const MAX_FRAME_VERTICES: usize = 1 << 22;
+const MAX_FRAME_VERTEX_FLOATS: usize = 1 << 22;
 const MAX_FRAME_INDICES: usize = 1 << 23;
 const MAX_RESOURCES: usize = 8192;
 const MAX_DIM: u32 = 8192;
@@ -425,7 +425,7 @@ struct FrameState {
     cmds: Vec<FrameCmd>,
     draws: Vec<DrawCmd>,
     layer_ops: Vec<LayerOpCmd>,
-    vertices: Vec<f32>,
+    vertices: Vec<[f32; 8]>,
     indices: Vec<u16>,
     referenced: HashSet<u64>,
     copy_ops: usize,
@@ -447,7 +447,8 @@ pub struct MeshDraw<'a> {
     /// bit0: mask_inverted, bit1: uniform_color_enable.
     /// Motion extension bits (0 = disabled): bits 2..3 stencil mode, bits 4..11
     /// stencil reference, bits 12..19 stencil write mask, bits 20..27 alpha test
-    /// threshold, bit 28 stencil-clear command. See rust/presenter/krwg.h.
+    /// threshold, bit 28 stencil-clear command. Bits 29..30 select UV bounds
+    /// (0 disabled, 1 whole mesh, 2 per quad). See rust/presenter/krwg.h.
     pub flags: u32,
     pub blend: u32,
     pub opacity: f32,
@@ -814,9 +815,9 @@ impl Renderer {
                 entry_point: Some("vs"),
                 compilation_options: Default::default(),
                 buffers: &[Some(VertexBufferLayout {
-                    array_stride: 16,
+                    array_stride: 32,
                     step_mode: VertexStepMode::Vertex,
-                    attributes: &vertex_attr_array![0=>Float32x2,1=>Float32x2],
+                    attributes: &vertex_attr_array![0=>Float32x2,1=>Float32x2,2=>Float32x4],
                 })],
             },
             primitive: PrimitiveState {
@@ -1396,7 +1397,8 @@ impl Renderer {
     }
 
     pub fn draw_mesh(&mut self, draw: &MeshDraw<'_>) -> bool {
-        if draw.flags & 0xE000_0000 != 0
+        let uv_mode = draw.flags >> 29;
+        if uv_mode > 2
             || !draw.opacity.is_finite()
             || !draw.modulation.iter().all(|v| v.is_finite())
             || !draw.uniform_color.iter().all(|v| v.is_finite())
@@ -1460,6 +1462,11 @@ impl Renderer {
         {
             return false;
         }
+        let group_size = match uv_mode {
+            0 | 1 => vertex_count,
+            2 if vertex_count % 4 == 0 => 4,
+            _ => return false,
+        };
         let layer_code = match blend {
             MeshBlend::Layer => draw.blend,
             MeshBlend::MotionPsAdd => 200,
@@ -1480,7 +1487,7 @@ impl Renderer {
             && target_dims.is_some_and(|(w, h)| self.mesh_snapshot_overflow(w, h));
         if self.frame.draws.len() >= MAX_DRAWS
             || self.frame.cmds.len() >= MAX_COMMANDS
-            || self.frame.vertices.len() + draw.vertices.len() > MAX_FRAME_VERTICES
+            || (self.frame.vertices.len() + vertex_count) * 8 > MAX_FRAME_VERTEX_FLOATS
             || self.frame.indices.len() + draw.indices.len() > MAX_FRAME_INDICES
             || (needs_snap && self.frame.copy_ops >= MAX_BATCH_COPIES)
             || snapshot_overflow
@@ -1495,9 +1502,9 @@ impl Renderer {
         if !target.target || draw.texture == draw.target {
             return false;
         }
-        if !self.resources.contains_key(&draw.texture) {
+        let Some(source) = self.resources.get(&draw.texture) else {
             return false;
-        }
+        };
         if draw.mask != 0 && (draw.mask == draw.target || !self.resources.contains_key(&draw.mask))
         {
             return false;
@@ -1518,9 +1525,29 @@ impl Renderer {
         {
             return false;
         }
-        let vertex_offset = (self.frame.vertices.len() / 4) as u32;
+        let vertex_offset = self.frame.vertices.len() as u32;
         let index_offset = self.frame.indices.len() as u32;
-        self.frame.vertices.extend_from_slice(draw.vertices);
+        self.frame.vertices.reserve(vertex_count);
+        for group in draw.vertices.chunks_exact(group_size * 4) {
+            let mut bounds = [0.0, 0.0, 1.0, 1.0];
+            if uv_mode != 0 {
+                for (axis, size) in [source.width, source.height].into_iter().enumerate() {
+                    let mut lo = f32::INFINITY;
+                    let mut hi = f32::NEG_INFINITY;
+                    for vertex in group.chunks_exact(4) {
+                        lo = lo.min(vertex[2 + axis]);
+                        hi = hi.max(vertex[2 + axis]);
+                    }
+                    let inset = (0.5 / size as f32).min((hi - lo) * 0.5);
+                    bounds[axis] = lo + inset;
+                    bounds[axis + 2] = (hi - inset).max(bounds[axis]);
+                }
+            }
+            let [u0, v0, u1, v1] = bounds;
+            self.frame.vertices.extend(group.chunks_exact(4).map(|v| {
+                [v[0], v[1], v[2], v[3], u0, v0, u1, v1]
+            }));
+        }
         self.frame.indices.extend_from_slice(draw.indices);
         let slot = self.frame.draws.len();
         self.frame.referenced.insert(draw.target);
@@ -1890,7 +1917,7 @@ impl Renderer {
         let mut index_buf = None;
         let mut bind_groups = Vec::new();
         if !frame.draws.is_empty() {
-            let vb = self.vertex_buffer((frame.vertices.len() * 4) as u64);
+            let vb = self.vertex_buffer(std::mem::size_of_val(frame.vertices.as_slice()) as u64);
             let ib = self.index_buffer((frame.indices.len().div_ceil(2) * 4) as u64);
             let ub = self.uniform_buffer((frame.draws.len() as u64) * UNIFORM_STRIDE);
             self.queue

@@ -120,7 +120,8 @@ struct KrMeshCmd
                     // bits 12..19 stencil write mask (maskRef, used by modes 2/3)
                     // bits 20..27 alpha test threshold (0 = off; texel alpha * modulation.a * opacity * 255 < threshold discarded)
                     // bit 28: stencil-clear command (clears target stencil only; no mesh draw; vertex/index args ignored)
-                    // bits 29..31 reserved (must be 0)
+                    // bits 29..30: UV clamp 0 off, 1 mesh bounds, 2 per four-vertex quad
+                    // bit 31 reserved (must be 0)
     uint32_t blend; // 0/3 alpha, 1/4 mul, 21 uniform color, 30 PMA normal, 31 PMA add, 32 PMA mul
                     // 40 motion Alpha, 41 motion AlphaAdd, 42 PsAdd, 43 PsSub, 44 PsMul, 45 PsScreen
                     // 50 Replace, 51 ReplaceColor, 52 ConstAlphaHda, 53 ConstAlpha, 54 Add,

@@ -1754,6 +1754,9 @@ public:
         KrMeshCmd cmd{};
         cmd.target = dstId;
         cmd.texture = srcId;
+        // Independent quads may reference different tiles. Triangle grids share
+        // one source rectangle so internal edges must remain continuous.
+        cmd.flags = quads ? (1u << 30) : (1u << 29);
         cmd.blend = (uint32_t)blendCode;
         cmd.opacity = opacity;
         cmd.modulation[0] = cmd.modulation[1] = cmd.modulation[2] = cmd.modulation[3] = 1.0f;
