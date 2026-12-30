@@ -14,6 +14,7 @@ class FreeTypeFontRasterizer : public FontRasterizer
     class tTVPNativeBaseBitmap* LastBitmap;
     tTVPFont CurrentFont;
     class tFreeTypeFace* BundledFace = nullptr;
+    void ApplyFontAtHeight(const tTVPFont& font, int height);
     void ApplyFallbackFace(tFreeTypeFace*& target, const ttstr& name);
     template <typename Lookup> bool TryFallback(Lookup lookup);
 

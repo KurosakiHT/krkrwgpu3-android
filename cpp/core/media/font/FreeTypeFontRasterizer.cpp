@@ -3,12 +3,13 @@
 #include "FreeTypeImp.h"
 #include "TVPMsg.h"
 #include "TVPFont.h"
+#include "TVPSettings.h"
 
 extern void TVPUninitializeFreeFont();
 extern const ttstr& TVPGetDefaultFontName();
 void FreeTypeFontRasterizer::ApplyFallbackFace(tFreeTypeFace*& target, const ttstr& name)
 {
-    const auto height = CurrentFont.Height < 0 ? -CurrentFont.Height : CurrentFont.Height;
+    const auto height = Face->GetHeight();
     if (!target)
     {
         target = new tFreeTypeFace(name, 0);
@@ -79,12 +80,22 @@ void FreeTypeFontRasterizer::ApplyFont(class tTVPNativeBaseBitmap* bmp, bool for
 {
     if (bmp != LastBitmap || force)
     {
-        ApplyFont(bmp->GetFont());
+        const auto& font = bmp->GetFont();
+        // Mapped bitmap glyphs have fixed advances and an unscaled baseline.
+        ApplyFontAtHeight(font, bmp->HasPrerenderedFont() ? std::abs(font.Height)
+                                                        : TVPFontPixelHeight(font.Height));
         LastBitmap = bmp;
     }
 }
 //---------------------------------------------------------------------------
 void FreeTypeFontRasterizer::ApplyFont(const tTVPFont& font)
+{
+    if (TVPSettings.font_scale != 1.0)
+        LastBitmap = nullptr;
+    ApplyFontAtHeight(font, TVPFontPixelHeight(font.Height));
+}
+
+void FreeTypeFontRasterizer::ApplyFontAtHeight(const tTVPFont& font, int height)
 {
     CurrentFont = font;
     ttstr stdname = TVPGetBeingFont(font.Face);
@@ -112,7 +123,7 @@ void FreeTypeFontRasterizer::ApplyFont(const tTVPFont& font)
         Face = new tFreeTypeFace(stdname, opt);
         recreate = true;
     }
-    Face->SetHeight(font.Height < 0 ? -font.Height : font.Height);
+    Face->SetHeight(height);
     if (recreate == false)
     {
         if (font.Flags & TVP_TF_ITALIC)

@@ -19,6 +19,7 @@
 #include "TVPSystem.h"
 #include "TVPStorage.h"
 #include "TVPFont.h"
+#include "TVPSettings.h"
 #include "TVPEvent.h"
 #include "FreeTypeFontRasterizer.h"
 #include "PrerenderedFont.h"
@@ -3266,7 +3267,7 @@ void tTVPNativeBaseBitmap::GetTextSize(const ttstr& text)
                 width += w;
             }
             TextWidth = width;
-            TextHeight = std::abs(Font.Height);
+            TextHeight = TVPFontPixelHeight(Font.Height);
         }
     }
 }
