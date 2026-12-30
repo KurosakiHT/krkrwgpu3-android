@@ -10,6 +10,8 @@
 //---------------------------------------------------------------------------
 #include "tjsCommHead.h"
 #include "LayerBitmap.h"
+#include <algorithm>
+#include <cmath>
 
 #include "tjsUtils.h"
 #include "TVPDebug.h"
@@ -1923,6 +1925,67 @@ struct tTVPClearFontCacheCallback : public tTVPCompactEventCallbackIntf
 } static TVPClearFontCacheCallback;
 static bool TVPClearFontCacheCallbackInit = false;
 //---------------------------------------------------------------------------
+static tjs_int TVPScalePrerenderedMetric(tjs_int value)
+{
+    return static_cast<tjs_int>(std::lround(static_cast<double>(value) * TVPSettings.font_scale));
+}
+
+static tjs_uint TVPScaledGlyphDimension(tjs_int value)
+{
+    return value <= 0 ? 0 : static_cast<tjs_uint>(std::max(1, TVPScalePrerenderedMetric(value)));
+}
+
+static void TVPResamplePrerenderedGlyph(const tjs_uint8* src,
+                                        tjs_int srcWidth,
+                                        tjs_int srcHeight,
+                                        tjs_int srcPitch,
+                                        tjs_uint8* dst,
+                                        tjs_int dstWidth,
+                                        tjs_int dstHeight,
+                                        tjs_int dstPitch)
+{
+    for (tjs_int y = 0; y < dstHeight; y++)
+    {
+        const double gy = (y + 0.5) * srcHeight / dstHeight - 0.5;
+        tjs_int y0 = static_cast<tjs_int>(std::floor(gy));
+        double wy = gy - y0;
+        tjs_int y1 = y0 + 1;
+        if (y0 < 0)
+        {
+            y0 = y1 = 0;
+            wy = 0.0;
+        }
+        else if (y1 >= srcHeight)
+        {
+            y0 = y1 = srcHeight - 1;
+            wy = 0.0;
+        }
+        const tjs_uint8* row0 = src + y0 * srcPitch;
+        const tjs_uint8* row1 = src + y1 * srcPitch;
+        tjs_uint8* out = dst + y * dstPitch;
+        for (tjs_int x = 0; x < dstWidth; x++)
+        {
+            const double gx = (x + 0.5) * srcWidth / dstWidth - 0.5;
+            tjs_int x0 = static_cast<tjs_int>(std::floor(gx));
+            double wx = gx - x0;
+            tjs_int x1 = x0 + 1;
+            if (x0 < 0)
+            {
+                x0 = x1 = 0;
+                wx = 0.0;
+            }
+            else if (x1 >= srcWidth)
+            {
+                x0 = x1 = srcWidth - 1;
+                wx = 0.0;
+            }
+            const double top = row0[x0] * (1.0 - wx) + row0[x1] * wx;
+            const double bottom = row1[x0] * (1.0 - wx) + row1[x1] * wx;
+            out[x] = static_cast<tjs_uint8>(std::lround(top * (1.0 - wy) + bottom * wy));
+        }
+    }
+}
+
 static tTVPCharacterData* TVPGetCharacter(const tTVPFontAndCharacterData& font,
                                           tTVPNativeBaseBitmap* bmp,
                                           tTVPPrerenderedFont* pfont,
@@ -1959,13 +2022,16 @@ static tTVPCharacterData* TVPGetCharacter(const tTVPFontAndCharacterData& font,
     if (pitem)
     {
         // prerendered font
+        const bool scale = TVPSettings.font_scale != 1.0;
         tTVPCharacterData* data = new tTVPCharacterData();
-        data->BlackBoxX = pitem->Width;
-        data->BlackBoxY = pitem->Height;
-        data->Metrics.CellIncX = pitem->IncX;
-        data->Metrics.CellIncY = pitem->IncY;
-        data->OriginX = pitem->OriginX + aofsx;
-        data->OriginY = -pitem->OriginY + aofsy;
+        data->BlackBoxX = scale ? TVPScaledGlyphDimension(pitem->Width) : pitem->Width;
+        data->BlackBoxY = scale ? TVPScaledGlyphDimension(pitem->Height) : pitem->Height;
+        data->Metrics.CellIncX = scale ? TVPScalePrerenderedMetric(pitem->IncX) : pitem->IncX;
+        data->Metrics.CellIncY = scale ? TVPScalePrerenderedMetric(pitem->IncY) : pitem->IncY;
+        data->OriginX =
+            (scale ? TVPScalePrerenderedMetric(pitem->OriginX) : pitem->OriginX) + aofsx;
+        data->OriginY =
+            -(scale ? TVPScalePrerenderedMetric(pitem->OriginY) : pitem->OriginY) + aofsy;
 
         data->Antialiased = font.Antialiased;
 
@@ -1980,12 +2046,24 @@ static tTVPCharacterData* TVPGetCharacter(const tTVPFontAndCharacterData& font,
             if (data->BlackBoxX && data->BlackBoxY)
             {
                 // render
-                tjs_int newpitch = (((pitem->Width - 1) >> 2) + 1) << 2;
+                tjs_int newpitch = (((static_cast<tjs_int>(data->BlackBoxX) - 1) >> 2) + 1) << 2;
                 data->Pitch = newpitch;
-
                 data->Alloc(newpitch * data->BlackBoxY);
 
-                pfont->Retrieve(pitem, data->GetData(), newpitch);
+                if (scale)
+                {
+                    tjs_int srcPitch = (((pitem->Width - 1) >> 2) + 1) << 2;
+                    std::vector<tjs_uint8> source(static_cast<size_t>(srcPitch) * pitem->Height);
+                    pfont->Retrieve(pitem, source.data(), srcPitch);
+                    TVPResamplePrerenderedGlyph(source.data(), pitem->Width, pitem->Height,
+                                                srcPitch, data->GetData(),
+                                                static_cast<tjs_int>(data->BlackBoxX),
+                                                static_cast<tjs_int>(data->BlackBoxY), newpitch);
+                }
+                else
+                {
+                    pfont->Retrieve(pitem, data->GetData(), newpitch);
+                }
                 data->Gray = 256;
                 // apply blur
                 if (font.Blured)
@@ -3244,7 +3322,9 @@ void tTVPNativeBaseBitmap::GetTextSize(const ttstr& text)
                 const tTVPPrerenderedCharacterItem* item = PrerenderedFont->Find(*buf);
                 if (item != NULL)
                 {
-                    width += item->Inc;
+                    width += TVPSettings.font_scale == 1.0
+                                 ? item->Inc
+                                 : static_cast<tjs_uint>(TVPScalePrerenderedMetric(item->Inc));
                 }
                 else
                 {
@@ -3254,7 +3334,7 @@ void tTVPNativeBaseBitmap::GetTextSize(const ttstr& text)
                 }
             }
             TextWidth = width;
-            TextHeight = std::abs(Font.Height);
+            TextHeight = TVPFontPixelHeight(Font.Height);
         }
         else
         {

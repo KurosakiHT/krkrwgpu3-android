@@ -81,9 +81,7 @@ void FreeTypeFontRasterizer::ApplyFont(class tTVPNativeBaseBitmap* bmp, bool for
     if (bmp != LastBitmap || force)
     {
         const auto& font = bmp->GetFont();
-        // Mapped bitmap glyphs have fixed advances and an unscaled baseline.
-        ApplyFontAtHeight(font, bmp->HasPrerenderedFont() ? std::abs(font.Height)
-                                                        : TVPFontPixelHeight(font.Height));
+        ApplyFontAtHeight(font, TVPFontPixelHeight(font.Height));
         LastBitmap = bmp;
     }
 }

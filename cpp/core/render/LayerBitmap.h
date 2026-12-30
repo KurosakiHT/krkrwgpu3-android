@@ -242,7 +242,6 @@ private:
 
 public:
     void SetFont(const tTVPFont& font);
-    bool HasPrerenderedFont() const { return PrerenderedFont != nullptr; }
     const tTVPFont& GetFont() const { return Font; };
 
     void GetFontList(tjs_uint32 flags, std::vector<ttstr>& list);
