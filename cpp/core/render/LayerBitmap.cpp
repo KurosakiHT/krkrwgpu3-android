@@ -2720,6 +2720,7 @@ void tTVPNativeBaseBitmap::DrawGlyph(iTJSDispatch2* glyph,
 
     if (TJS_FAILED(glyph->PropGetByNum(TJS_MEMBERMUSTEXIST, GLYPH_BITMAP, &tmp, glyph)))
         TVPThrowExceptionMessage(TVPFaildGlyphForDrawGlyph);
+    tTJSVariantOctet* o = tmp.AsOctetNoAddRef();
 
     tjs_int numcolor = 256;
     if (itemcount >= 9)
@@ -2728,7 +2729,6 @@ void tTVPNativeBaseBitmap::DrawGlyph(iTJSDispatch2* glyph,
             TVPThrowExceptionMessage(TVPFaildGlyphForDrawGlyph);
         numcolor = tmp;
     }
-    tTJSVariantOctet* o = tmp.AsOctetNoAddRef();
 
     Independ();
     ApplyFont();

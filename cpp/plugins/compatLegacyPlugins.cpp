@@ -99,10 +99,11 @@ tjs_error setGlyphOctetResult(tTJSVariant *result, tjs_int width,
 // msdfrender.dll 的 makeGlyphSDF / makeGlyphMSDF 把预渲染的 SDF / MSDF
 // 图集字形转换为灰度覆盖率：alpha = clamp(128 + (median(R,G,B) - 128) * distanceRange)。
 // 参数为 (distanceRange, left, top, width, height)，源为图层主图像对应区域。
-tjs_error TJS_INTF_METHOD makeGlyphBitmapCompat(tTJSVariant *result,
-                                                tjs_int numparams,
-                                                tTJSVariant **param,
-                                                iTJSDispatch2 *objthis) {
+tjs_error makeGlyphBitmapImpl(tTJSVariant *result,
+                              tjs_int numparams,
+                              tTJSVariant **param,
+                              iTJSDispatch2 *objthis,
+                              bool use_alpha_channel) {
     if(result)
         result->Clear();
     if(numparams < 1 || !param)
@@ -153,13 +154,19 @@ tjs_error TJS_INTF_METHOD makeGlyphBitmapCompat(tTJSVariant *result,
         row += left;
         for(tjs_int x = 0; x < width; ++x) {
             const tjs_uint32 pixel = row[x];
-            // 内部 32 位像素低三字节为 RGB；灰度 SDF 与 MSDF 都取三通道中值。
-            const tjs_int r = static_cast<tjs_int>(pixel & 0xff);
-            const tjs_int g = static_cast<tjs_int>((pixel >> 8) & 0xff);
-            const tjs_int b = static_cast<tjs_int>((pixel >> 16) & 0xff);
-            const tjs_int lo = std::min(r, g);
-            const tjs_int hi = std::max(r, g);
-            const tjs_int src = std::max(lo, std::min(hi, b));
+            tjs_int src;
+            if(use_alpha_channel) {
+                // msdfrender.dll makeGlyphSDF (0x10004ac5) samples alpha on 32bpp layers.
+                src = static_cast<tjs_int>((pixel >> 24) & 0xff);
+            } else {
+                // 内部 32 位像素低三字节为 RGB；MSDF 取三通道中值。
+                const tjs_int r = static_cast<tjs_int>(pixel & 0xff);
+                const tjs_int g = static_cast<tjs_int>((pixel >> 8) & 0xff);
+                const tjs_int b = static_cast<tjs_int>((pixel >> 16) & 0xff);
+                const tjs_int lo = std::min(r, g);
+                const tjs_int hi = std::max(r, g);
+                src = std::max(lo, std::min(hi, b));
+            }
             int64_t value =
                 static_cast<int64_t>(src) * scale + (65536 - scale) * 128;
             if(value < 0)
@@ -172,6 +179,20 @@ tjs_error TJS_INTF_METHOD makeGlyphBitmapCompat(tTJSVariant *result,
     }
 
     return setGlyphOctetResult(result, width, height, glyph);
+}
+
+tjs_error TJS_INTF_METHOD makeGlyphSDFCompat(tTJSVariant *result,
+                                             tjs_int numparams,
+                                             tTJSVariant **param,
+                                             iTJSDispatch2 *objthis) {
+    return makeGlyphBitmapImpl(result, numparams, param, objthis, true);
+}
+
+tjs_error TJS_INTF_METHOD makeGlyphMSDFCompat(tTJSVariant *result,
+                                              tjs_int numparams,
+                                              tTJSVariant **param,
+                                              iTJSDispatch2 *objthis) {
+    return makeGlyphBitmapImpl(result, numparams, param, objthis, false);
 }
 
 tjs_error TJS_INTF_METHOD operateGlyphToProvinceCompat(
@@ -955,8 +976,8 @@ NCB_ATTACH_CLASS(LayerExAVICompat, Layer) {
 class MsdfrenderLayerCompat {};
 
 NCB_ATTACH_CLASS(MsdfrenderLayerCompat, Layer) {
-    RawCallback(TJS_N("makeGlyphSDF"), makeGlyphBitmapCompat, 0);
-    RawCallback(TJS_N("makeGlyphMSDF"), makeGlyphBitmapCompat, 0);
+    RawCallback(TJS_N("makeGlyphSDF"), makeGlyphSDFCompat, 0);
+    RawCallback(TJS_N("makeGlyphMSDF"), makeGlyphMSDFCompat, 0);
     RawCallback(TJS_N("operateGlyphToProvince"),
                 operateGlyphToProvinceCompat, 0);
     RawCallback(TJS_N("makeBitmapFromProvince"),

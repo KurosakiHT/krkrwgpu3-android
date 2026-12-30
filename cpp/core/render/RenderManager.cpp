@@ -3711,8 +3711,19 @@ public:
 
         while (isSrcRect && isDstRect)
         {
-            tTVPRect dstrect(dstpt[0].x, dstpt[0].y, dstpt[5].x, dstpt[5].y);
-            tTVPRect refrect(srcpt[0].x, srcpt[0].y, srcpt[5].x, srcpt[5].y);
+            const auto isNearInt = [](double v) { return std::abs(v - std::round(v)) < 1e-4; };
+            const double d0x = dstpt[0].x + 0.5;
+            const double d0y = dstpt[0].y + 0.5;
+            const double d5x = dstpt[5].x + 0.5;
+            const double d5y = dstpt[5].y + 0.5;
+            if (!isNearInt(d0x) || !isNearInt(d0y) || !isNearInt(d5x) || !isNearInt(d5y) ||
+                !isNearInt(srcpt[0].x) || !isNearInt(srcpt[0].y) ||
+                !isNearInt(srcpt[5].x) || !isNearInt(srcpt[5].y))
+                break;
+            tTVPRect dstrect((tjs_int)std::lround(d0x), (tjs_int)std::lround(d0y),
+                             (tjs_int)std::lround(d5x), (tjs_int)std::lround(d5y));
+            tTVPRect refrect((tjs_int)std::lround(srcpt[0].x), (tjs_int)std::lround(srcpt[0].y),
+                             (tjs_int)std::lround(srcpt[5].x), (tjs_int)std::lround(srcpt[5].y));
             if (dstrect.left > dstrect.right || dstrect.top > dstrect.bottom ||
                 refrect.left > refrect.right || refrect.top > refrect.bottom)
                 break;

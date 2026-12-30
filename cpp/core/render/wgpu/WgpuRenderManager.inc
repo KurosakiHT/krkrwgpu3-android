@@ -1439,6 +1439,11 @@ public:
         return synced;
     }
 
+    static bool isNearInt(double v)
+    {
+        return std::abs(v - std::round(v)) < 1e-4;
+    }
+
     bool TryOperateRectQuad(iTVPRenderMethod* method,
                             iTVPTexture2D* target,
                             iTVPTexture2D* reftar,
@@ -1477,8 +1482,20 @@ public:
                      isDoubleEqual(dstpt[1].x, dstpt[5].x) &&
                      isDoubleEqual(dstpt[0].x, dstpt[2].x) &&
                      isDoubleEqual(dstpt[2].y, dstpt[5].y);
-            dstrect = tTVPRect(dstpt[0].x, dstpt[0].y, dstpt[5].x, dstpt[5].y);
-            refrect = tTVPRect(srcpt[0].x, srcpt[0].y, srcpt[5].x, srcpt[5].y);
+            if (!isRect)
+                return false;
+            const double d0x = dstpt[0].x + 0.5;
+            const double d0y = dstpt[0].y + 0.5;
+            const double d5x = dstpt[5].x + 0.5;
+            const double d5y = dstpt[5].y + 0.5;
+            if (!isNearInt(d0x) || !isNearInt(d0y) || !isNearInt(d5x) || !isNearInt(d5y) ||
+                !isNearInt(srcpt[0].x) || !isNearInt(srcpt[0].y) ||
+                !isNearInt(srcpt[5].x) || !isNearInt(srcpt[5].y))
+                return false;
+            dstrect = tTVPRect((tjs_int)std::lround(d0x), (tjs_int)std::lround(d0y),
+                               (tjs_int)std::lround(d5x), (tjs_int)std::lround(d5y));
+            refrect = tTVPRect((tjs_int)std::lround(srcpt[0].x), (tjs_int)std::lround(srcpt[0].y),
+                               (tjs_int)std::lround(srcpt[5].x), (tjs_int)std::lround(srcpt[5].y));
         }
         if (!isRect)
             return false;
@@ -1630,6 +1647,9 @@ public:
         if (!method || !target || !dstpt || !srcpt || textures.size() != 1 ||
             !textures[0].first || primitiveCount <= 0 || vertexCount <= 0)
             return false;
+        const bool isAffinePair = !quads && primitiveCount == 2;
+        if (isAffinePair && StretchType == stNearest)
+            return false;
         int blendCode = 0;
         float opacity = 1.0f;
         if (!ClassifyMeshMethod(method, blendCode, opacity))
@@ -1695,9 +1715,10 @@ public:
         std::vector<uint16_t> indices;
         verts.reserve((size_t)vertexCount * 4u);
         indices.reserve((size_t)primitiveCount * 6u);
+        const float dstShift = isAffinePair ? 0.5f : 0.0f;
         const auto addVertex = [&](const tTVPPointD& dst, const tTVPPointD& src) {
-            const float nx = (float)dst.x / tw * 2.0f - 1.0f;
-            const float ny = 1.0f - (float)dst.y / th * 2.0f;
+            const float nx = ((float)dst.x + dstShift) / tw * 2.0f - 1.0f;
+            const float ny = 1.0f - ((float)dst.y + dstShift) / th * 2.0f;
             const float u = (float)src.x / (float)srcW;
             const float v = (float)src.y / (float)srcH;
             verts.push_back(nx);
