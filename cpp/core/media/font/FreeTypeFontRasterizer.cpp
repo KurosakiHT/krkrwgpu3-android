@@ -6,47 +6,34 @@
 
 extern void TVPUninitializeFreeFont();
 extern const ttstr& TVPGetDefaultFontName();
-void FreeTypeFontRasterizer::ApplyFallbackFace()
+void FreeTypeFontRasterizer::ApplyFallbackFace(tFreeTypeFace*& target, const ttstr& name)
 {
-    if (!FaceFallback && Face && Face->GetFontName() != TVPGetDefaultFontName())
+    const auto height = CurrentFont.Height < 0 ? -CurrentFont.Height : CurrentFont.Height;
+    if (!target)
     {
-        FaceFallback = new tFreeTypeFace(TVPGetDefaultFontName(), 0);
+        target = new tFreeTypeFace(name, 0);
+        target->SetHeight(height);
     }
-    if (!FaceFallback)
-        return;
-    FaceFallback->SetHeight(CurrentFont.Height < 0 ? -CurrentFont.Height : CurrentFont.Height);
-    if (CurrentFont.Flags & TVP_TF_ITALIC)
+    else if (target->GetHeight() != height)
+        target->SetHeight(height);
+    constexpr auto styles = TVP_TF_ITALIC | TVP_TF_BOLD | TVP_TF_UNDERLINE | TVP_TF_STRIKEOUT;
+    target->ClearOption(styles);
+    target->SetOption(CurrentFont.Flags & styles);
+}
+
+template <typename Lookup> bool FreeTypeFontRasterizer::TryFallback(Lookup lookup)
+{
+    if (Face->GetFontName() != TVPGetDefaultFontName())
     {
-        FaceFallback->SetOption(TVP_TF_ITALIC);
+        ApplyFallbackFace(FaceFallback, TVPGetDefaultFontName());
+        if (lookup(FaceFallback))
+            return true;
     }
-    else
-    {
-        FaceFallback->ClearOption(TVP_TF_ITALIC);
-    }
-    if (CurrentFont.Flags & TVP_TF_BOLD)
-    {
-        FaceFallback->SetOption(TVP_TF_BOLD);
-    }
-    else
-    {
-        FaceFallback->ClearOption(TVP_TF_BOLD);
-    }
-    if (CurrentFont.Flags & TVP_TF_UNDERLINE)
-    {
-        FaceFallback->SetOption(TVP_TF_UNDERLINE);
-    }
-    else
-    {
-        FaceFallback->ClearOption(TVP_TF_UNDERLINE);
-    }
-    if (CurrentFont.Flags & TVP_TF_STRIKEOUT)
-    {
-        FaceFallback->SetOption(TVP_TF_STRIKEOUT);
-    }
-    else
-    {
-        FaceFallback->ClearOption(TVP_TF_STRIKEOUT);
-    }
+    const auto& secondary = TVPGetSecondaryFontName();
+    if (secondary.IsEmpty() || Face->GetFontName() == secondary)
+        return false;
+    ApplyFallbackFace(BundledFace, secondary);
+    return lookup(BundledFace);
 }
 
 FreeTypeFontRasterizer::FreeTypeFontRasterizer() : RefCount(0), Face(NULL), LastBitmap(NULL)
@@ -55,6 +42,7 @@ FreeTypeFontRasterizer::FreeTypeFontRasterizer() : RefCount(0), Face(NULL), Last
 }
 FreeTypeFontRasterizer::~FreeTypeFontRasterizer()
 {
+    delete BundledFace;
     if (Face)
         delete Face;
     Face = NULL;
@@ -168,7 +156,9 @@ void FreeTypeFontRasterizer::GetTextExtent(tjs_wchar ch, tjs_int& w, tjs_int& h)
     if (Face)
     {
         tGlyphMetrics metrics;
-        if (Face->GetGlyphSizeFromCharcode(ch, metrics))
+        if (Face->GetGlyphSizeFromCharcode(ch, metrics) ||
+            (!TVPGetSecondaryFontName().IsEmpty() && TryFallback([&](tFreeTypeFace* fallback)
+            { return fallback->GetGlyphSizeFromCharcode(ch, metrics); })))
         {
             w = metrics.CellIncX;
             h = metrics.CellIncY;
@@ -217,13 +207,15 @@ tTVPCharacterData* FreeTypeFontRasterizer::GetBitmap(const tTVPFontAndCharacterD
         // Face->ClearOption( TVP_FACE_OPTIONS_FORCE_AUTO_HINTING );
     }
     tTVPCharacterData* data = Face->GetGlyphFromCharcode(font.Character);
-    if (!data && !isUnicodeSpace(font.Character))
+    if (!data && (!TVPGetSecondaryFontName().IsEmpty() || !isUnicodeSpace(font.Character)))
     {
-        ApplyFallbackFace();
-        if (FaceFallback)
+        TryFallback([&](tFreeTypeFace* fallback)
         {
-            data = FaceFallback->GetGlyphFromCharcode(font.Character);
-        }
+            data = fallback->GetGlyphFromCharcode(font.Character);
+            if (data && !TVPGetSecondaryFontName().IsEmpty())
+                data->OriginY += Face->GetAscent() - fallback->GetAscent();
+            return data != nullptr;
+        });
     }
     if (data == NULL)
     {
@@ -287,6 +279,14 @@ void FreeTypeFontRasterizer::GetGlyphDrawRect(std::vector<tjs_wchar> text, tTVPR
         tjs_int ax, ay;
         tTVPRect rt(0, 0, 0, 0);
         bool result = Face->GetGlyphRectFromCharcode(rt, ch, ax, ay);
+        if (!result && !TVPGetSecondaryFontName().IsEmpty())
+            result = TryFallback([&](tFreeTypeFace* fallback)
+            {
+                if (!fallback->GetGlyphRectFromCharcode(rt, ch, ax, ay))
+                    return false;
+                rt.add_offsets(0, Face->GetAscent() - fallback->GetAscent());
+                return true;
+            });
         if (result == false)
             result = Face->GetGlyphRectFromCharcode(rt, Face->GetDefaultChar(), ax, ay);
         if (result == false)

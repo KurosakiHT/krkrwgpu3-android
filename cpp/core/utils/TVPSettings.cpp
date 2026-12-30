@@ -176,6 +176,20 @@ bool TVPParseArguments(int argc, char* argv[])
     TVPSetLogLocation(TVPNativeDataPath);
 
     // args
+    // Consume the host-only path before logging or exposing options to scripts.
+    tTJSVariant font;
+    TVPSettings.default_font.clear();
+    if (TVPGetCommandLine(TJS_N("-default-font"), &font))
+    {
+        TVPSettings.default_font = ttstr(font).AsStdString();
+        if (TVPSettings.default_font.empty())
+            TVPAddImportantLog(TJS_N("Ignoring empty default font option"));
+        for (auto& arg : TVPProgramArguments)
+        {
+            if (arg.IndexOf(TJS_N("-default-font=")) == 0)
+                arg = TJS_N("-default-font=<redacted>");
+        }
+    }
     TVPDumpOptions();
 
     // check CPU type
@@ -186,7 +200,6 @@ bool TVPParseArguments(int argc, char* argv[])
 
     // 其他设置
     TVPSettings.ogl_accurate_render = false;
-    TVPSettings.default_font = "";
     TVPSettings.force_default_font = false;
     TVPSettings.software_draw_thread = 0;
 

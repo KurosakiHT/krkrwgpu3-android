@@ -2,6 +2,10 @@
 
 面向 [Tyranor Next（TYN）](https://github.com/SIRENA-Core/Tyranor-Next) 的 Android 版 **krkrwgpu3** 内核仓库：维护吉里吉里/TJS2 引擎、原生插件、Android 原生单库宿主与独立 macOS Metal 宿主。当前交付以 arm64-v8a 原生单库为中心，唯一运行库为 `libkrkrwgpu3.so`。
 
+## 备用字体
+
+原生宿主可在启动时传入单个参数 `-default-font=<绝对路径>`。宿主应先将用户选择的单字体 TTF 或 OTF 导入应用私有目录，大小上限为 64 MiB。内核优先尝试游戏目录中的 `default.ttf`、`default.ttc`、`default.otf`、`default.otc`，再尝试导入字体，最后使用内置字体。导入字体缺字时由内置字体补充。游戏指定的可用字体与预渲染字形仍优先，切换需重新启动游戏。
+
 ## 交付路线
 
 | 路线 | 状态 | 说明 |
