@@ -1930,58 +1930,57 @@ static tjs_int TVPScalePrerenderedMetric(tjs_int value)
     return static_cast<tjs_int>(std::lround(static_cast<double>(value) * TVPSettings.font_scale));
 }
 
-static tjs_uint TVPScaledGlyphDimension(tjs_int value)
+static tjs_uint8 TVPSamplePrerenderedPixel(const tjs_uint8* src,
+                                           tjs_int srcWidth,
+                                           tjs_int srcHeight,
+                                           tjs_int srcPitch,
+                                           tjs_int x,
+                                           tjs_int y)
 {
-    return value <= 0 ? 0 : static_cast<tjs_uint>(std::max(1, TVPScalePrerenderedMetric(value)));
+    if (x < 0 || y < 0 || x >= srcWidth || y >= srcHeight)
+        return 0;
+    return src[y * srcPitch + x];
 }
 
 static void TVPResamplePrerenderedGlyph(const tjs_uint8* src,
                                         tjs_int srcWidth,
                                         tjs_int srcHeight,
                                         tjs_int srcPitch,
+                                        tjs_int srcOriginX,
+                                        tjs_int srcOriginY,
                                         tjs_uint8* dst,
                                         tjs_int dstWidth,
                                         tjs_int dstHeight,
-                                        tjs_int dstPitch)
+                                        tjs_int dstPitch,
+                                        tjs_int dstLeft,
+                                        tjs_int dstTop,
+                                        double scale)
 {
+    // Anchor sampling to the glyph origin/baseline so per-glyph rounding never
+    // introduces vertical ±1px wave artifacts across a line of text.
+    const double invScale = 1.0 / scale;
     for (tjs_int y = 0; y < dstHeight; y++)
     {
-        const double gy = (y + 0.5) * srcHeight / dstHeight - 0.5;
-        tjs_int y0 = static_cast<tjs_int>(std::floor(gy));
-        double wy = gy - y0;
-        tjs_int y1 = y0 + 1;
-        if (y0 < 0)
-        {
-            y0 = y1 = 0;
-            wy = 0.0;
-        }
-        else if (y1 >= srcHeight)
-        {
-            y0 = y1 = srcHeight - 1;
-            wy = 0.0;
-        }
-        const tjs_uint8* row0 = src + y0 * srcPitch;
-        const tjs_uint8* row1 = src + y1 * srcPitch;
+        const double gy = (static_cast<double>(dstTop + y) + 0.5) * invScale + srcOriginY - 0.5;
+        const tjs_int y0 = static_cast<tjs_int>(std::floor(gy));
+        const double wy = gy - y0;
+        const tjs_int y1 = y0 + 1;
         tjs_uint8* out = dst + y * dstPitch;
         for (tjs_int x = 0; x < dstWidth; x++)
         {
-            const double gx = (x + 0.5) * srcWidth / dstWidth - 0.5;
-            tjs_int x0 = static_cast<tjs_int>(std::floor(gx));
-            double wx = gx - x0;
-            tjs_int x1 = x0 + 1;
-            if (x0 < 0)
-            {
-                x0 = x1 = 0;
-                wx = 0.0;
-            }
-            else if (x1 >= srcWidth)
-            {
-                x0 = x1 = srcWidth - 1;
-                wx = 0.0;
-            }
-            const double top = row0[x0] * (1.0 - wx) + row0[x1] * wx;
-            const double bottom = row1[x0] * (1.0 - wx) + row1[x1] * wx;
-            out[x] = static_cast<tjs_uint8>(std::lround(top * (1.0 - wy) + bottom * wy));
+            const double gx =
+                (static_cast<double>(dstLeft + x) + 0.5) * invScale - srcOriginX - 0.5;
+            const tjs_int x0 = static_cast<tjs_int>(std::floor(gx));
+            const double wx = gx - x0;
+            const tjs_int x1 = x0 + 1;
+            const double p00 = TVPSamplePrerenderedPixel(src, srcWidth, srcHeight, srcPitch, x0, y0);
+            const double p10 = TVPSamplePrerenderedPixel(src, srcWidth, srcHeight, srcPitch, x1, y0);
+            const double p01 = TVPSamplePrerenderedPixel(src, srcWidth, srcHeight, srcPitch, x0, y1);
+            const double p11 = TVPSamplePrerenderedPixel(src, srcWidth, srcHeight, srcPitch, x1, y1);
+            const double top = p00 * (1.0 - wx) + p10 * wx;
+            const double bottom = p01 * (1.0 - wx) + p11 * wx;
+            const double val = std::clamp(top * (1.0 - wy) + bottom * wy, 0.0, 255.0);
+            out[x] = static_cast<tjs_uint8>(std::lround(val));
         }
     }
 }
@@ -2022,16 +2021,34 @@ static tTVPCharacterData* TVPGetCharacter(const tTVPFontAndCharacterData& font,
     if (pitem)
     {
         // prerendered font
-        const bool scale = TVPSettings.font_scale != 1.0;
+        const double fontScale = TVPSettings.font_scale;
+        const bool scale = fontScale != 1.0;
+        tjs_int dstLeft = pitem->OriginX;
+        tjs_int dstTop = -pitem->OriginY;
         tTVPCharacterData* data = new tTVPCharacterData();
-        data->BlackBoxX = scale ? TVPScaledGlyphDimension(pitem->Width) : pitem->Width;
-        data->BlackBoxY = scale ? TVPScaledGlyphDimension(pitem->Height) : pitem->Height;
+        if (scale && pitem->Width > 0 && pitem->Height > 0)
+        {
+            const double leftF = static_cast<double>(pitem->OriginX) * fontScale;
+            const double rightF = static_cast<double>(pitem->OriginX + pitem->Width) * fontScale;
+            const double topF = static_cast<double>(-pitem->OriginY) * fontScale;
+            const double bottomF =
+                static_cast<double>(-pitem->OriginY + pitem->Height) * fontScale;
+            dstLeft = static_cast<tjs_int>(std::floor(leftF));
+            const tjs_int dstRight = static_cast<tjs_int>(std::ceil(rightF));
+            dstTop = static_cast<tjs_int>(std::floor(topF));
+            const tjs_int dstBottom = static_cast<tjs_int>(std::ceil(bottomF));
+            data->BlackBoxX = static_cast<tjs_uint>(std::max(1, dstRight - dstLeft));
+            data->BlackBoxY = static_cast<tjs_uint>(std::max(1, dstBottom - dstTop));
+        }
+        else
+        {
+            data->BlackBoxX = pitem->Width;
+            data->BlackBoxY = pitem->Height;
+        }
         data->Metrics.CellIncX = scale ? TVPScalePrerenderedMetric(pitem->IncX) : pitem->IncX;
         data->Metrics.CellIncY = scale ? TVPScalePrerenderedMetric(pitem->IncY) : pitem->IncY;
-        data->OriginX =
-            (scale ? TVPScalePrerenderedMetric(pitem->OriginX) : pitem->OriginX) + aofsx;
-        data->OriginY =
-            -(scale ? TVPScalePrerenderedMetric(pitem->OriginY) : pitem->OriginY) + aofsy;
+        data->OriginX = dstLeft + aofsx;
+        data->OriginY = dstTop + aofsy;
 
         data->Antialiased = font.Antialiased;
 
@@ -2056,9 +2073,11 @@ static tTVPCharacterData* TVPGetCharacter(const tTVPFontAndCharacterData& font,
                     std::vector<tjs_uint8> source(static_cast<size_t>(srcPitch) * pitem->Height);
                     pfont->Retrieve(pitem, source.data(), srcPitch);
                     TVPResamplePrerenderedGlyph(source.data(), pitem->Width, pitem->Height,
-                                                srcPitch, data->GetData(),
+                                                srcPitch, pitem->OriginX, pitem->OriginY,
+                                                data->GetData(),
                                                 static_cast<tjs_int>(data->BlackBoxX),
-                                                static_cast<tjs_int>(data->BlackBoxY), newpitch);
+                                                static_cast<tjs_int>(data->BlackBoxY), newpitch,
+                                                dstLeft, dstTop, fontScale);
                 }
                 else
                 {
