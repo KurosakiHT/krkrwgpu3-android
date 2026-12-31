@@ -7,6 +7,31 @@
 
 extern void TVPUninitializeFreeFont();
 extern const ttstr& TVPGetDefaultFontName();
+namespace
+{
+void ApplyRasterizationOptions(tFreeTypeFace* face, bool antialiased, bool hinting)
+{
+    if (antialiased)
+    {
+        face->ClearOption(TVP_FACE_OPTIONS_NO_ANTIALIASING);
+    }
+    else
+    {
+        face->SetOption(TVP_FACE_OPTIONS_NO_ANTIALIASING);
+    }
+    if (hinting)
+    {
+        face->ClearOption(TVP_FACE_OPTIONS_NO_HINTING);
+        // face->SetOption( TVP_FACE_OPTIONS_FORCE_AUTO_HINTING );
+    }
+    else
+    {
+        face->SetOption(TVP_FACE_OPTIONS_NO_HINTING);
+        // face->ClearOption( TVP_FACE_OPTIONS_FORCE_AUTO_HINTING );
+    }
+}
+} // namespace
+
 void FreeTypeFontRasterizer::ApplyFallbackFace(tFreeTypeFace*& target, const ttstr& name)
 {
     const auto height = Face->GetHeight();
@@ -191,29 +216,13 @@ tTVPCharacterData* FreeTypeFontRasterizer::GetBitmap(const tTVPFontAndCharacterD
                                                      tjs_int aofsx,
                                                      tjs_int aofsy)
 {
-    if (font.Antialiased)
-    {
-        Face->ClearOption(TVP_FACE_OPTIONS_NO_ANTIALIASING);
-    }
-    else
-    {
-        Face->SetOption(TVP_FACE_OPTIONS_NO_ANTIALIASING);
-    }
-    if (font.Hinting)
-    {
-        Face->ClearOption(TVP_FACE_OPTIONS_NO_HINTING);
-        // Face->SetOption( TVP_FACE_OPTIONS_FORCE_AUTO_HINTING );
-    }
-    else
-    {
-        Face->SetOption(TVP_FACE_OPTIONS_NO_HINTING);
-        // Face->ClearOption( TVP_FACE_OPTIONS_FORCE_AUTO_HINTING );
-    }
+    ApplyRasterizationOptions(Face, font.Antialiased, font.Hinting);
     tTVPCharacterData* data = Face->GetGlyphFromCharcode(font.Character);
     if (!data)
     {
         TryFallback([&](tFreeTypeFace* fallback)
         {
+            ApplyRasterizationOptions(fallback, font.Antialiased, font.Hinting);
             data = fallback->GetGlyphFromCharcode(font.Character);
             if (data && fallback != Face)
                 data->OriginY += Face->GetAscent() - fallback->GetAscent();

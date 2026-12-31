@@ -2,6 +2,7 @@
 // and prerendered glyph size/scaling checks. All inputs are generated here.
 #include "tjsCommHead.h"
 
+#include "FreeTypeFontRasterizer.h"
 #include "LayerBitmap.h"
 #include "PlatformFile.h"
 #include "RenderManager.h"
@@ -133,6 +134,33 @@ const char* kFallbackUnicodeFontBase64 =
     "/nAAAAAAAAQANgABAAAAAAABAAoAAAABAAAAAAACAAcACgADAAEECQABABQAEQADAAEECQACAA4AJUtyRmFsbGJh"
     "Y2tSZWd1bGFyAEsAcgBGAGEAbABsAGIAYQBjAGsAUgBlAGcAdQBsAGEAcgAAAAACAAAAAAAAAAAAAAAAAAAA"
     "AAAAAAAAAAAAAAAAAAAAAAMAAAECAQMCZzACZzEAAA==";
+
+// Same family as kFallbackFontBase64 with fractional glyph metrics so hinting changes pixels.
+const char* kHintedDefaultFontBase64 =
+    "AAEAAAAKAIAAAwAgT1MvMkUiRDYAAAEoAAAAYGNtYXAADACVAAABkAAAADRnbHlmp2yL9wAAAcwAAAAaaGVhZC/yUW0A"
+    "AACsAAAANmhoZWEIkQBwAAAA5AAAACRobXR4BEwAAAAAAYgAAAAGbG9jYQANAAAAAAHEAAAABm1heHAABAAGAAABCAAA"
+    "ACBuYW1lwQtDDwAAAegAAABpcG9zdDEGAmcAAAJUAAAAKQABAAAAAQAAbn/Mi18PPPUAAQPoAAAAAOdbmfgAAAAA51xz"
+    "nQBQAB4B1gLaAAAAAwACAAAAAAAAAAEAAAMg/zgAAAJYAfT+3gN6AAEAAAAAAAAAAAAAAAAAAAABAAEAAAACAAQAAQAA"
+    "AAAAAgAAAAAAAAAAAAAAAAAAAAAAAwJYAZAABQAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAA"
+    "AAAAAAAAAAAAPz8/PwAAAEIAQgMg/zgAAAMgAMgAAAAAAAAAAAAAAAAAAAAgAAACWAAAAfQAAAAAAAIAAAADAAAAFAAD"
+    "AAEAAAAUAAQAIAAAAAQABAABAAAAQv//AAAAQv///78AAQAAAAAAAAAAAA0AAAABAFAAHgHWAtoAAwAANxEhEVABhh4C"
+    "vP1EAAAAAAAEADYAAQAAAAAAAQAKAAAAAQAAAAAAAgAHAAoAAwABBAkAAQAUABEAAwABBAkAAgAOACVLckZhbGxiYWNr"
+    "UmVndWxhcgBLAHIARgBhAGwAbABiAGEAYwBrAFIAZQBnAHUAbABhAHIAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAACAAABAgJnMAAAAA==";
+
+// Distinct family with fractional B and U+00A0 glyphs so both hinting and
+// fallback selection are observable.
+const char* kHintedBundledFontBase64 =
+    "AAEAAAAKAIAAAwAgT1MvMkUiRDYAAAEoAAAAYGNtYXAAszCsAAABlAAAAERnbHlm9E9EwgAAAeAAAAA0aGVhZC/yUWMA"
+    "AACsAAAANmhoZWEGzwByAAAA5AAAACRobXR4BdwCJgAAAYgAAAAMbG9jYQANABoAAAHYAAAACG1heHAABQAGAAABCAAA"
+    "ACBuYW1l0CNC9AAAAhQAAABpcG9zdGqfMQUAAAKAAAAALgABAAAAAQAAQmuYll8PPPUAAQPoAAAAAOdbmfgAAAAA51xz"
+    "nQBQABQB1gLaAAAAAwACAAAAAAAAAAEAAAMg/zgAAAJYADL+3gN6AAEAAAAAAAAAAAAAAAAAAAADAAEAAAADAAQAAQAA"
+    "AAAAAgAAAAAAAAAAAAAAAAAAAAAAAwJYAZAABQAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAA"
+    "AAAAAAAAAAAAPz8/PwAAAEIAQgMg/zgAAAMgAMgAAAAAAAAAAAAAAAAAAAAgAAACWAAAAlgB9AEsADIAAAACAAAAAwAA"
+    "ABQAAwABAAAAFAAEADAAAAAIAAgAAgAAAEIAoDAA//8AAABCAKAwAP///7//YtACAAEAAAAAAAAAAAAAAAAADQAaAAEA"
+    "UAAeAdYC2gADAAA3ESERUAGGHgK8/UQAAQCCABQBaAGkAAMAADcRMxGC5hQBkP5wAAAAAAQANgABAAAAAAABAAoAAAAB"
+    "AAAAAAACAAcACgADAAEECQABABQAEQADAAEECQACAA4AJUtyQnVuZGxlZFhSZWd1bGFyAEsAcgBCAHUAbgBkAGwAZQBk"
+    "AFgAUgBlAGcAdQBsAGEAcgAAAAACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMAAAECAQMCZzACZzEAAA==";
 
 struct TftGlyph
 {
@@ -687,6 +715,162 @@ void TestNoDefaultFontFallback()
     TVPDeleteFolder(dir);
 }
 
+struct GlyphSnapshot
+{
+    tjs_int OriginX;
+    tjs_int OriginY;
+    tjs_int CellIncX;
+    tjs_int CellIncY;
+    tjs_int Pitch;
+    tjs_uint BlackBoxX;
+    tjs_uint BlackBoxY;
+    tjs_uint Gray;
+    bool Antialiased;
+    bool FullColored;
+    std::vector<uint8_t> Pixels;
+};
+
+GlyphSnapshot RasterizeGlyph(FreeTypeFontRasterizer& rasterizer,
+                             const tTVPFont& font,
+                             tjs_wchar character,
+                             bool antialiased,
+                             bool hinting)
+{
+    rasterizer.ApplyFont(font);
+    tTVPFontAndCharacterData request{};
+    request.Font = font;
+    request.Character = character;
+    request.Antialiased = antialiased;
+    request.Hinting = hinting;
+    tTVPCharacterData* data = rasterizer.GetBitmap(request, 0, 0);
+    CHECK(data != nullptr);
+    CHECK(data->BlackBoxX > 0 && data->BlackBoxY > 0);
+    CHECK(data->GetData() != nullptr);
+    GlyphSnapshot snapshot{};
+    snapshot.OriginX = data->OriginX;
+    snapshot.OriginY = data->OriginY;
+    snapshot.CellIncX = data->Metrics.CellIncX;
+    snapshot.CellIncY = data->Metrics.CellIncY;
+    snapshot.Pitch = data->Pitch;
+    snapshot.BlackBoxX = data->BlackBoxX;
+    snapshot.BlackBoxY = data->BlackBoxY;
+    snapshot.Gray = data->Gray;
+    snapshot.Antialiased = data->Antialiased;
+    snapshot.FullColored = data->FullColored;
+    snapshot.Pixels.resize(static_cast<size_t>(data->Pitch) * data->BlackBoxY);
+    std::memcpy(snapshot.Pixels.data(), data->GetData(), snapshot.Pixels.size());
+    CHECK(snapshot.Antialiased == antialiased);
+    CHECK(!snapshot.FullColored);
+    data->Release();
+    return snapshot;
+}
+
+void CheckGlyphSnapshot(const GlyphSnapshot& actual, const GlyphSnapshot& expected)
+{
+    CHECK(actual.OriginX == expected.OriginX);
+    CHECK(actual.OriginY == expected.OriginY);
+    CHECK(actual.CellIncX == expected.CellIncX);
+    CHECK(actual.CellIncY == expected.CellIncY);
+    CHECK(actual.Pitch == expected.Pitch);
+    CHECK(actual.BlackBoxX == expected.BlackBoxX);
+    CHECK(actual.BlackBoxY == expected.BlackBoxY);
+    CHECK(actual.Gray == expected.Gray);
+    CHECK(actual.Antialiased == expected.Antialiased);
+    CHECK(actual.FullColored == expected.FullColored);
+    CHECK(actual.Pixels == expected.Pixels);
+}
+
+void TestFallbackRasterizerOptions()
+{
+    const std::string dir = "/data/local/tmp/render_font_contract_raster_" +
+                            std::to_string(static_cast<long long>(::getpid()));
+    TVPCreateFolders(ttstr(dir));
+    TVPCreateFolders(ttstr(dir + "/fonts"));
+    WriteBytes(dir + "/default.ttf", DecodeBase64(kHintedDefaultFontBase64));
+    WriteBytes(dir + "/fonts/primary.ttf", DecodeBase64(kPrimaryFontBase64));
+    WriteBytes(dir + "/fonts/bundled.ttf", DecodeBase64(kHintedBundledFontBase64));
+
+    TVPSettings.default_font.clear();
+    TVPSettings.font_scale = 1.0;
+    TVPProjectDir = ttstr("file://" + dir + "/");
+    TVPProjectData = TVPProjectDir;
+    TVPDataPath = TVPProjectDir + TJS_N("savedata/");
+    TVPSetCurrentDirectory(TVPProjectDir);
+    TVPInitTVPGL();
+    TVPInitFontNames();
+    CHECK(TVPGetDefaultFontName() == ttstr(TJS_N("KrFallback")));
+    CHECK(TVPFindFont(TJS_N("KrPrimary")) != nullptr);
+    CHECK(TVPFindFont(TJS_N("KrFallback")) != nullptr);
+    CHECK(TVPFindFont(TJS_N("KrBundledX")) != nullptr);
+    CHECK(TVPGetSecondaryFontName().IsEmpty());
+    // Standalone builds have no bundled asset stream; route the secondary slot
+    // to the synthetic face in this fork-isolated child process.
+    const_cast<ttstr&>(TVPGetSecondaryFontName()) = ttstr(TJS_N("KrBundledX"));
+
+    struct FallbackCase
+    {
+        const char* face;
+        tjs_wchar character;
+        const char* fallbackFace;
+    };
+    const FallbackCase cases[] = {
+        {"KrPrimary", static_cast<tjs_wchar>('B'), "KrFallback"},
+        {"KrPrimary", static_cast<tjs_wchar>(0x00a0), "KrBundledX"},
+    };
+    struct Mode
+    {
+        bool antialiased;
+        bool hinting;
+    };
+    // Repeated true/false/true toggles expose stale options on both fallback faces.
+    const Mode modes[] = {
+        {true, true}, {false, false}, {true, true}, {true, false},
+        {true, true}, {false, true}, {true, true},
+    };
+    for (const auto& entry : cases)
+    {
+        FreeTypeFontRasterizer fallbackRasterizer;
+        FreeTypeFontRasterizer directRasterizer;
+        const tTVPFont primaryFont = MakeFont(entry.face, -20);
+        const tTVPFont fallbackFont = MakeFont(entry.fallbackFace, -20);
+        std::vector<GlyphSnapshot> expectedModes;
+        for (const auto& mode : modes)
+        {
+            const GlyphSnapshot actual =
+                RasterizeGlyph(fallbackRasterizer, primaryFont, entry.character, mode.antialiased,
+                               mode.hinting);
+            const GlyphSnapshot expected =
+                RasterizeGlyph(directRasterizer, fallbackFont, entry.character, mode.antialiased,
+                               mode.hinting);
+            CheckGlyphSnapshot(actual, expected);
+            expectedModes.push_back(expected);
+        }
+        // The synthetic glyphs must expose both the hinting and AA option bits.
+        CHECK(expectedModes[0].Pixels != expectedModes[3].Pixels);
+        CHECK(expectedModes[0].Pixels != expectedModes[5].Pixels);
+
+        tTVPFont styledPrimary = MakeFont(entry.face, -20);
+        styledPrimary.Flags = TVP_TF_ITALIC | TVP_TF_BOLD | TVP_TF_UNDERLINE | TVP_TF_STRIKEOUT;
+        tTVPFont styledFallback = MakeFont(entry.fallbackFace, -20);
+        styledFallback.Flags = styledPrimary.Flags;
+        for (const auto& mode : modes)
+        {
+            const GlyphSnapshot actual = RasterizeGlyph(fallbackRasterizer, styledPrimary,
+                                                        entry.character, mode.antialiased,
+                                                        mode.hinting);
+            const GlyphSnapshot expected = RasterizeGlyph(directRasterizer, styledFallback,
+                                                          entry.character, mode.antialiased,
+                                                          mode.hinting);
+            CheckGlyphSnapshot(actual, expected);
+        }
+    }
+
+    for (const char* name : {"fonts/primary.ttf", "fonts/bundled.ttf", "default.ttf"})
+        TVPDeleteFile(dir + "/" + name);
+    TVPDeleteFolder(dir + "/fonts");
+    TVPDeleteFolder(dir);
+}
+
 void TestFontScenarios(iTVPRenderManager* mgr)
 {
     TVPSetRenderManager(mgr);
@@ -830,6 +1014,30 @@ int main(int argc, char** argv)
     int status = 0;
     CHECK(::waitpid(child, &status, 0) == child);
     CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+
+    const pid_t rasterChild = ::fork();
+    CHECK(rasterChild >= 0);
+    if (rasterChild == 0)
+    {
+        int code = 0;
+        try
+        {
+            TestFallbackRasterizerOptions();
+        }
+        catch (const std::exception& e)
+        {
+            std::fprintf(stderr, "fallback rasterizer options error: %s\n", e.what());
+            code = 2;
+        }
+        catch (...)
+        {
+            code = 2;
+        }
+        ::_exit(code);
+    }
+    int rasterStatus = 0;
+    CHECK(::waitpid(rasterChild, &rasterStatus, 0) == rasterChild);
+    CHECK(WIFEXITED(rasterStatus) && WEXITSTATUS(rasterStatus) == 0);
 
     TVPInitTVPGL();
     WriteFontFixtures(dir);
