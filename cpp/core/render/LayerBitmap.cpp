@@ -1876,6 +1876,9 @@ static tjs_int TVPScalePrerenderedMetric(tjs_int value)
     return static_cast<tjs_int>(std::lround(static_cast<double>(value) * TVPSettings.font_scale));
 }
 
+// Per-glyph byte cap for prerendered glyph bitmaps (source and destination).
+inline constexpr uint64_t kMaxPrerenderedGlyphBytes = 4ull * 1024ull * 1024ull;
+
 struct tTVPPrerenderedGlyphLayout
 {
     tjs_uint Width = 0;
@@ -1954,7 +1957,7 @@ static bool TVPComputePrerenderedGlyphLayout(const tTVPPrerenderedCharacterItem*
         if (!TVPAlignPrerenderedPitch(width, pitch))
             return false;
         const uint64_t total = static_cast<uint64_t>(pitch) * height;
-        if (total > static_cast<uint64_t>(INT_MAX))
+        if (total > static_cast<uint64_t>(INT_MAX) || total > kMaxPrerenderedGlyphBytes)
             return false;
         layout.TotalBytes = static_cast<size_t>(total);
     }
@@ -1969,7 +1972,7 @@ static bool TVPComputePrerenderedGlyphLayout(const tTVPPrerenderedCharacterItem*
             static_cast<uint64_t>(item->Width) * static_cast<uint64_t>(item->Height);
         const uint64_t sourceSize = static_cast<uint64_t>(sourcePitch) * item->Height;
         if (sourceLinear > static_cast<uint64_t>(INT_MAX) ||
-            sourceSize > static_cast<uint64_t>(INT_MAX))
+            sourceSize > static_cast<uint64_t>(INT_MAX) || sourceSize > kMaxPrerenderedGlyphBytes)
             return false;
         sourceBytes = static_cast<size_t>(sourceSize);
     }

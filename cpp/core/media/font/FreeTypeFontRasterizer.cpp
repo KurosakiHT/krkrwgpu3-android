@@ -166,8 +166,8 @@ void FreeTypeFontRasterizer::GetTextExtent(tjs_wchar ch, tjs_int& w, tjs_int& h)
     {
         tGlyphMetrics metrics;
         if (Face->GetGlyphSizeFromCharcode(ch, metrics) ||
-            (!TVPGetSecondaryFontName().IsEmpty() && TryFallback([&](tFreeTypeFace* fallback)
-            { return fallback->GetGlyphSizeFromCharcode(ch, metrics); })))
+            TryFallback([&](tFreeTypeFace* fallback)
+                        { return fallback->GetGlyphSizeFromCharcode(ch, metrics); }))
         {
             w = metrics.CellIncX;
             h = metrics.CellIncY;
@@ -185,12 +185,6 @@ tjs_int FreeTypeFontRasterizer::GetAscentHeight()
     if (Face)
         return Face->GetAscent();
     return 0;
-}
-static bool isUnicodeSpace(char16_t ch)
-{
-    return (ch >= 0x0009 && ch <= 0x000D) || ch == 0x0020 || ch == 0x0085 || ch == 0x00A0 ||
-           ch == 0x1680 || (ch >= 0x2000 && ch <= 0x200A) || ch == 0x2028 || ch == 0x2029 ||
-           ch == 0x202F || ch == 0x205F || ch == 0x3000;
 }
 //---------------------------------------------------------------------------
 tTVPCharacterData* FreeTypeFontRasterizer::GetBitmap(const tTVPFontAndCharacterData& font,
@@ -216,12 +210,12 @@ tTVPCharacterData* FreeTypeFontRasterizer::GetBitmap(const tTVPFontAndCharacterD
         // Face->ClearOption( TVP_FACE_OPTIONS_FORCE_AUTO_HINTING );
     }
     tTVPCharacterData* data = Face->GetGlyphFromCharcode(font.Character);
-    if (!data && (!TVPGetSecondaryFontName().IsEmpty() || !isUnicodeSpace(font.Character)))
+    if (!data)
     {
         TryFallback([&](tFreeTypeFace* fallback)
         {
             data = fallback->GetGlyphFromCharcode(font.Character);
-            if (data && !TVPGetSecondaryFontName().IsEmpty())
+            if (data && fallback != Face)
                 data->OriginY += Face->GetAscent() - fallback->GetAscent();
             return data != nullptr;
         });
@@ -288,12 +282,13 @@ void FreeTypeFontRasterizer::GetGlyphDrawRect(std::vector<tjs_wchar> text, tTVPR
         tjs_int ax, ay;
         tTVPRect rt(0, 0, 0, 0);
         bool result = Face->GetGlyphRectFromCharcode(rt, ch, ax, ay);
-        if (!result && !TVPGetSecondaryFontName().IsEmpty())
+        if (!result)
             result = TryFallback([&](tFreeTypeFace* fallback)
             {
                 if (!fallback->GetGlyphRectFromCharcode(rt, ch, ax, ay))
                     return false;
-                rt.add_offsets(0, Face->GetAscent() - fallback->GetAscent());
+                if (fallback != Face)
+                    rt.add_offsets(0, Face->GetAscent() - fallback->GetAscent());
                 return true;
             });
         if (result == false)

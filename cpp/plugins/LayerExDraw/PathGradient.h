@@ -15,11 +15,12 @@ namespace path_gradient {
 
 // A bounded surface keeps the RGBA surface plus the 1-byte coverage mask to at
 // most 40 MiB (8 Mi pixels * 5 bytes). Work counts pixel scans and barycentric
-// tests; the 4x allowance covers normal multi-vertex fills while bounding the
-// O(pixels * triangles) edge-extension fallback.
+// tests; edge extension only checks the antialias band around covered boundary
+// pixels in a single pass over the coverage mask.
 inline constexpr uint64_t kMaxSurfacePixels = 8ull * 1024ull * 1024ull;
 inline constexpr uint64_t kMaxWorkUnits = 4ull * kMaxSurfacePixels;
 inline constexpr int kMaxPoints = 8192;
+inline constexpr int kEdgeExtensionBand = 2;
 
 struct Limits
 {
@@ -373,43 +374,70 @@ inline plutovg_surface_t* createSurface(const float* pointXY, int pointCount,
         }
     }
 
-    // Extend edge colors to all remaining pixels (bbox corners and antialias margin).
+    // Extend edge colors to the antialias band around covered boundary pixels in
+    // a single scan over the coverage mask. Uncovered cells are marked (2) and
+    // filled as soon as they are visited.
+    const uint64_t triangleCount = static_cast<uint64_t>(triangles.size());
     for (int y = 0; y < height; ++y)
     {
-        double py = (double)originY + y + 0.5;
-        uint32_t* row = (uint32_t*)(data + (size_t)y * (size_t)stride);
         for (int x = 0; x < width; ++x)
         {
-            size_t index = (size_t)y * (size_t)width + (size_t)x;
-            if (covered[index])
+            const size_t index = (size_t)y * (size_t)width + (size_t)x;
+            if (covered[index] != 1)
                 continue;
-            if (work > limits.maxWork || triangles.size() > limits.maxWork - work)
+            const bool boundary = x == 0 || x + 1 >= width || y == 0 || y + 1 >= height ||
+                                  covered[index - 1] != 1 || covered[index + 1] != 1 ||
+                                  covered[index - width] != 1 || covered[index + width] != 1;
+            if (!boundary)
+                continue;
+            const int y0 = std::max(0, y - kEdgeExtensionBand);
+            const int y1 = std::min(height - 1, y + kEdgeExtensionBand);
+            const int x0 = std::max(0, x - kEdgeExtensionBand);
+            const int x1 = std::min(width - 1, x + kEdgeExtensionBand);
+            const uint64_t bandCells =
+                static_cast<uint64_t>(y1 - y0 + 1) * static_cast<uint64_t>(x1 - x0 + 1);
+            if (bandCells > limits.maxWork - work)
                 return nullptr;
-            work += triangles.size();
-            double px = (double)originX + x + 0.5;
-            const Triangle* best = nullptr;
-            double bestMin = -1e300;
-            double bw0 = 1.0, bw1 = 0.0, bw2 = 0.0;
-            for (const Triangle& tri : triangles)
+            work += bandCells;
+            for (int ny = y0; ny <= y1; ++ny)
             {
-                double w0, w1, w2;
-                if (!barycentric(Vec2{ px, py }, tri.v0, tri.v1, tri.v2, w0, w1, w2))
-                    continue;
-                double minW = std::min(w0, std::min(w1, w2));
-                if (minW > bestMin)
+                double py = (double)originY + ny + 0.5;
+                uint32_t* row = (uint32_t*)(data + (size_t)ny * (size_t)stride);
+                for (int nx = x0; nx <= x1; ++nx)
                 {
-                    bestMin = minW;
-                    best = &tri;
-                    bw0 = w0;
-                    bw1 = w1;
-                    bw2 = w2;
+                    const size_t nindex = (size_t)ny * (size_t)width + (size_t)nx;
+                    if (covered[nindex] != 0)
+                        continue;
+                    covered[nindex] = 2;
+                    if (triangleCount > limits.maxWork - work)
+                        return nullptr;
+                    work += triangleCount;
+                    double px = (double)originX + nx + 0.5;
+                    const Triangle* best = nullptr;
+                    double bestMin = -1e300;
+                    double bw0 = 1.0, bw1 = 0.0, bw2 = 0.0;
+                    for (const Triangle& tri : triangles)
+                    {
+                        double w0, w1, w2;
+                        if (!barycentric(Vec2{px, py}, tri.v0, tri.v1, tri.v2, w0, w1, w2))
+                            continue;
+                        double minW = std::min(w0, std::min(w1, w2));
+                        if (minW > bestMin)
+                        {
+                            bestMin = minW;
+                            best = &tri;
+                            bw0 = w0;
+                            bw1 = w1;
+                            bw2 = w2;
+                        }
+                    }
+                    if (best)
+                    {
+                        clampWeights(bw0, bw1, bw2);
+                        row[nx] = packPremultiplied(
+                            interpolateColor(best->c0, best->c1, best->c2, bw0, bw1, bw2));
+                    }
                 }
-            }
-            if (best)
-            {
-                clampWeights(bw0, bw1, bw2);
-                row[x] = packPremultiplied(
-                    interpolateColor(best->c0, best->c1, best->c2, bw0, bw1, bw2));
             }
         }
     }

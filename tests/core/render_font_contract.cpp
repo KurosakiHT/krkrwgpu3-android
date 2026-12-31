@@ -23,6 +23,7 @@
 #include <cstring>
 #include <fstream>
 #include <string>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <vector>
 
@@ -116,6 +117,22 @@ const char* kFallbackFontBase64 =
     "AGQAAAH0ArwAAwAAMxEhEWQBkAK8/UQAAAAAAAAEADYAAQAAAAAAAQAKAAAAAQAAAAAAAgAHAAoAAwABBAkAAQAU"
     "ABEAAwABBAkAAgAOACVLckZhbGxiYWNrUmVndWxhcgBLAHIARgBhAGwAbABiAGEAYwBrAFIAZQBnAHUAbABhAHIA"
     "AAAAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAABAgJnMAAAAA==";
+
+// Same family and 'B' glyph as kFallbackFontBase64, plus a distinct U+00A0 /
+// U+3000 glyph so fallback measurement, draw rectangles and bitmaps can be
+// compared against a face that contains the character directly.
+const char* kFallbackUnicodeFontBase64 =
+    "AAEAAAAKAIAAAwAgT1MvMkUiRDYAAAEoAAAAYGNtYXAAszCsAAABlAAAAERnbHlmwhGMnAAAAeAAAAAyaGVhZDAk"
+    "RoAAAACsAAAANmhoZWEG2QBoAAAA5AAAACRobXR4BdwCJgAAAYgAAAAMbG9jYQANABkAAAHYAAAACG1heHAABQAG"
+    "AAABCAAAACBuYW1lwQtDDwAAAhQAAABpcG9zdGqfMQUAAAKAAAAALgABAAAAAQAAxJ8eil8PPPUAAQPoAAAAAOdb"
+    "mfgAAAAA51xo7ABkAAAB9AK8AAAAAwACAAAAAAAAAAEAAAMg/zgAAAJYADL+1AOEAAEAAAAAAAAAAAAAAAAAAAAD"
+    "AAEAAAADAAQAAQAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAwJYAZAABQAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAPz8/PwAAAEIAQgMg/zgAAAMgAMgAAAAAAAAAAAAAAAAAAAAgAAACWAAAA"
+    "lgB9AEsADIAAAACAAAAAwAAABQAAwABAAAAFAAEADAAAAAIAAgAAgAAAEIAoDAA//8AAABCAKAwAP///7//YtAC"
+    "AAEAAAAAAAAAAAAAAAAADQAZAAEAZAAAAfQCvAADAAAzESERZAGQArz9RAAAAQCWAAABXgGQAAMAADMRMxGWyAGQ"
+    "/nAAAAAAAAQANgABAAAAAAABAAoAAAABAAAAAAACAAcACgADAAEECQABABQAEQADAAEECQACAA4AJUtyRmFsbGJh"
+    "Y2tSZWd1bGFyAEsAcgBGAGEAbABsAGIAYQBjAGsAUgBlAGcAdQBsAGEAcgAAAAACAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAMAAAECAQMCZzACZzEAAA==";
 
 struct TftGlyph
 {
@@ -464,6 +481,22 @@ std::vector<uint32_t> RenderText(iTVPRenderManager* mgr,
     return pixels;
 }
 
+std::vector<uint32_t> ShiftPixelsVertically(
+    const std::vector<uint32_t>& pixels, int width, int height, int dy, uint32_t fill)
+{
+    std::vector<uint32_t> out(pixels.size(), fill);
+    for (int y = 0; y < height; ++y)
+    {
+        const int sourceY = y - dy;
+        if (sourceY < 0 || sourceY >= height)
+            continue;
+        for (int x = 0; x < width; ++x)
+            out[static_cast<size_t>(y) * width + x] =
+                pixels[static_cast<size_t>(sourceY) * width + x];
+    }
+    return out;
+}
+
 Bounds MeasurePixels(const std::vector<uint32_t>& pixels, int width)
 {
     Bounds b;
@@ -527,6 +560,131 @@ void WriteFontFixtures(const std::string& dir)
     huge.IncY = 0;
     huge.Inc = 0;
     WriteBytes(dir + "/huge.tft", MakeTft({huge}));
+
+    TftGlyph exactBudget{};
+    exactBudget.Char = 'X';
+    exactBudget.Width = 2048;
+    exactBudget.Height = 2048;
+    exactBudget.OriginX = 0;
+    exactBudget.OriginY = 0;
+    exactBudget.IncX = 0;
+    exactBudget.IncY = 0;
+    exactBudget.Inc = 0;
+    exactBudget.Raw.assign(static_cast<size_t>(exactBudget.Width) * exactBudget.Height, 64);
+    WriteBytes(dir + "/exact_budget.tft", MakeTft({exactBudget}));
+
+    TftGlyph overBudget = exactBudget;
+    overBudget.Height = 2049;
+    overBudget.Raw.clear();
+    WriteBytes(dir + "/over_budget.tft", MakeTft({overBudget}));
+}
+
+void PatchAscender(std::vector<uint8_t>& font, int16_t ascender)
+{
+    const uint16_t count = static_cast<uint16_t>((font[4] << 8) | font[5]);
+    for (uint16_t i = 0; i < count; ++i)
+    {
+        const size_t rec = 12 + static_cast<size_t>(i) * 16;
+        if (std::memcmp(font.data() + rec, "hhea", 4) != 0)
+            continue;
+        const uint32_t offset = (static_cast<uint32_t>(font[rec + 8]) << 24) |
+                                (static_cast<uint32_t>(font[rec + 9]) << 16) |
+                                (static_cast<uint32_t>(font[rec + 10]) << 8) |
+                                static_cast<uint32_t>(font[rec + 11]);
+        CHECK(offset + 6 <= font.size());
+        font[offset + 4] = static_cast<uint8_t>((static_cast<uint16_t>(ascender) >> 8) & 0xff);
+        font[offset + 5] = static_cast<uint8_t>(static_cast<uint16_t>(ascender) & 0xff);
+        return;
+    }
+    CHECK(false);
+}
+
+void TestNoDefaultFontFallback()
+{
+    const std::string dir = "/data/local/tmp/render_font_contract_nodefault_" +
+                            std::to_string(static_cast<long long>(::getpid()));
+    TVPCreateFolders(ttstr(dir));
+    TVPCreateFolders(ttstr(dir + "/fonts"));
+    WriteBytes(dir + "/default.ttf", DecodeBase64(kFallbackUnicodeFontBase64));
+    std::vector<uint8_t> primary = DecodeBase64(kPrimaryFontBase64);
+    PatchAscender(primary, 600);
+    WriteBytes(dir + "/fonts/primary.ttf", primary);
+
+    TVPSettings.default_font.clear();
+    TVPSettings.font_scale = 1.0;
+    TVPProjectDir = ttstr("file://" + dir + "/");
+    TVPProjectData = TVPProjectDir;
+    TVPDataPath = TVPProjectDir + TJS_N("savedata/");
+    TVPSetCurrentDirectory(TVPProjectDir);
+    TVPInitTVPGL();
+    TVPInitFontNames();
+    CHECK(TVPGetSecondaryFontName().IsEmpty());
+    CHECK(TVPGetDefaultFontName() == ttstr(TJS_N("KrFallback")));
+    CHECK(TVPEnumFontsProc(TJS_N("fonts/primary.ttf")) > 0);
+    CHECK(TVPFindFont(TJS_N("KrPrimary")) != nullptr);
+
+    TVPSettings.renderer = "software";
+    krkrwgpu3::TVPInitializeRenderBackend();
+    iTVPRenderManager* mgr = TVPGetRenderManager(TJS_N("software"));
+    CHECK(mgr != nullptr);
+
+    const uint8_t blackPixel[4] = {0, 0, 0, 255};
+    const uint32_t black = PackPixel(blackPixel);
+    const std::vector<uint32_t> primaryA = RenderText(mgr, "KrPrimary", "A", nullptr, 1.0);
+    const std::vector<uint32_t> primaryB = RenderText(mgr, "KrPrimary", "B", nullptr, 1.0);
+    const std::vector<uint32_t> fallbackB = RenderText(mgr, "KrFallback", "B", nullptr, 1.0);
+    CHECK(MeasurePixels(primaryA, 48).count > 0);
+    CHECK(MeasurePixels(primaryB, 48).count > 0);
+    CHECK(primaryB == primaryA);
+    CHECK(primaryB != fallbackB);
+    // Primary ascender 600 vs fallback 800 at 20px shifts the fallback glyph
+    // baseline up by 4px so it shares the primary face's baseline.
+    CHECK(ShiftPixelsVertically(primaryB, 48, 48, 4, black) == fallbackB);
+
+    TVPSetRenderManager(mgr);
+    tTVPBaseTexture bmp(48, 48, 32);
+    FillBitmap(bmp, kBg);
+    bmp.SetFont(MakeFont("KrPrimary", -20));
+    const tjs_int widthA = bmp.GetTextWidth(ttstr(TJS_N("A")));
+    const tjs_int widthB = bmp.GetTextWidth(ttstr(TJS_N("B")));
+    CHECK(widthA == 12);
+    CHECK(widthB == widthA);
+
+    tTVPRect rectA, rectB;
+    bmp.GetFontGlyphDrawRect(ttstr(TJS_N("A")), rectA);
+    bmp.GetFontGlyphDrawRect(ttstr(TJS_N("B")), rectB);
+    CHECK(rectB.left == rectA.left && rectB.right == rectA.right);
+    CHECK(rectB.top == rectA.top && rectB.bottom == rectA.bottom);
+
+    tTVPBaseTexture fallbackBmp(48, 48, 32);
+    fallbackBmp.SetFont(MakeFont("KrFallback", -20));
+    for (const char* space : {"\xE3\x80\x80", "\xC2\xA0"})
+    {
+        const ttstr text(space);
+        const std::vector<uint32_t> primarySpace =
+            RenderText(mgr, "KrPrimary", space, nullptr, 1.0);
+        const std::vector<uint32_t> fallbackSpace =
+            RenderText(mgr, "KrFallback", space, nullptr, 1.0);
+        CHECK(MeasurePixels(primarySpace, 48).count > 0);
+        CHECK(ShiftPixelsVertically(primarySpace, 48, 48, 4, black) == fallbackSpace);
+        CHECK(bmp.GetTextWidth(text) == 6);
+
+        tTVPRect rectSpace, fallbackRectSpace;
+        bmp.GetFontGlyphDrawRect(text, rectSpace);
+        fallbackBmp.GetFontGlyphDrawRect(text, fallbackRectSpace);
+        CHECK(rectSpace.left == fallbackRectSpace.left &&
+              rectSpace.right == fallbackRectSpace.right);
+        CHECK(rectSpace.top == fallbackRectSpace.top - 4 &&
+              rectSpace.bottom == fallbackRectSpace.bottom - 4);
+        CHECK(rectSpace.bottom == rectA.bottom);
+    }
+
+    TVPSetRenderManager(nullptr);
+    krkrwgpu3::TVPShutdownRenderBackend();
+    TVPDeleteFile(dir + "/fonts/primary.ttf");
+    TVPDeleteFolder(dir + "/fonts");
+    TVPDeleteFile(dir + "/default.ttf");
+    TVPDeleteFolder(dir);
 }
 
 void TestFontScenarios(iTVPRenderManager* mgr)
@@ -594,6 +752,45 @@ void TestFontScenarios(iTVPRenderManager* mgr)
                            bmAlphaOnAlpha, 255, false, true);
         CHECK(MeasureChanged(bmp, kBg).count == 0);
     }
+    // Prerendered glyph byte budget boundaries (4 MiB per source/destination bitmap).
+    // The fixture is exactly 2048 * 2048 = 4 MiB, so unscaled destination and
+    // half-scale source budgets hit the inclusive cap exactly.
+    for (double scale : {0.5, 1.0})
+    {
+        TVPSettings.font_scale = scale;
+        TVPClearFontCache();
+        tTVPBaseTexture bmp(32, 32, 32);
+        FillBitmap(bmp, kBg);
+        bmp.SetFont(MakeFont("KrPrimary", -14));
+        bmp.MapPrerenderedFont(TJS_N("exact_budget.tft"));
+        bmp.DrawTextSingle(tTVPRect(0, 0, 32, 32), 2, 2, ttstr(TJS_N("X")), 0xffffffffu,
+                           bmAlphaOnAlpha, 255, false, true);
+        CHECK(MeasureChanged(bmp, kBg).count > 0);
+    }
+    for (double scale : {0.5, 1.0, 2.0})
+    {
+        TVPSettings.font_scale = scale;
+        TVPClearFontCache();
+        tTVPBaseTexture bmp(32, 32, 32);
+        FillBitmap(bmp, kBg);
+        bmp.SetFont(MakeFont("KrPrimary", -14));
+        bmp.MapPrerenderedFont(TJS_N("over_budget.tft"));
+        bmp.DrawTextSingle(tTVPRect(0, 0, 32, 32), 2, 2, ttstr(TJS_N("X")), 0xffffffffu,
+                           bmAlphaOnAlpha, 255, false, true);
+        CHECK(MeasureChanged(bmp, kBg).count == 0);
+    }
+    {
+        // Scaling the exact-budget source by 2x exceeds the destination budget.
+        TVPSettings.font_scale = 2.0;
+        TVPClearFontCache();
+        tTVPBaseTexture bmp(32, 32, 32);
+        FillBitmap(bmp, kBg);
+        bmp.SetFont(MakeFont("KrPrimary", -14));
+        bmp.MapPrerenderedFont(TJS_N("exact_budget.tft"));
+        bmp.DrawTextSingle(tTVPRect(0, 0, 32, 32), 2, 2, ttstr(TJS_N("X")), 0xffffffffu,
+                           bmAlphaOnAlpha, 255, false, true);
+        CHECK(MeasureChanged(bmp, kBg).count == 0);
+    }
     TVPSettings.font_scale = 1.0;
     TVPClearFontCache();
     std::printf("render_font_contract font scenarios passed\n");
@@ -609,6 +806,30 @@ int main(int argc, char** argv)
         std::to_string(static_cast<long long>(::getpid()));
     TVPCreateFolders(ttstr(dir));
     TVPSetCurrentDirectory(ttstr("file://" + dir + "/"));
+
+    const pid_t child = ::fork();
+    CHECK(child >= 0);
+    if (child == 0)
+    {
+        int code = 0;
+        try
+        {
+            TestNoDefaultFontFallback();
+        }
+        catch (const std::exception& e)
+        {
+            std::fprintf(stderr, "no-default-font fallback error: %s\n", e.what());
+            code = 2;
+        }
+        catch (...)
+        {
+            code = 2;
+        }
+        ::_exit(code);
+    }
+    int status = 0;
+    CHECK(::waitpid(child, &status, 0) == child);
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
 
     TVPInitTVPGL();
     WriteFontFixtures(dir);
@@ -658,7 +879,8 @@ int main(int argc, char** argv)
     if (backend == "wgpu")
         krkrwgpu3::wg::Close();
 #endif
-    for (const char* name : {"primary.ttf", "fallback.ttf", "valid.tft", "huge.tft"})
+    for (const char* name : {"primary.ttf", "fallback.ttf", "valid.tft", "huge.tft",
+                             "exact_budget.tft", "over_budget.tft"})
         TVPDeleteFile(dir + "/" + name);
     TVPDeleteFolder(dir);
     std::printf("RenderFontContract passed backend=%s\n", backend.c_str());

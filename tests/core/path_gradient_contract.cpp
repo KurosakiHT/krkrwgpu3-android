@@ -2,6 +2,7 @@
 #include "LayerExDraw/PathGradient.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -108,9 +109,11 @@ void TestMultiColorTriangle()
     Channels(ReadPixel(surface.get(), originX, originY, 65, 1), a, r, g, b);
     CHECK(a == 255);
     CHECK(g > r && g > b);
-    // Antialias margin / outside-polygon pixels use nearest edge colors.
+    // Antialias margin / outside-polygon pixels use nearest edge colors, but
+    // pixels far outside the filled polygon stay transparent.
     Channels(ReadPixel(surface.get(), originX, originY, 0, 0), a, r, g, b);
     CHECK(a == 255);
+    CHECK(ReadPixel(surface.get(), originX, originY, 65, 65) == 0u);
 }
 
 void TestHsvFanAndCenterColor()
@@ -172,6 +175,102 @@ void TestHsvFanAndCenterColor()
     CHECK(a == 255 && r > 245 && g > 245 && b > 245);
     Channels(SampleAt(surface.get(), originX, originY, 2.0, 2.0), a, r, g, b);
     CHECK(a == 255 && r > 200 && r > g + 80 && r > b + 80);
+}
+
+void TestLargeHsvRings()
+{
+    constexpr int count = 360;
+    const double cx = 400.0, cy = 400.0;
+    uint32_t colors[count];
+    for (int i = 0; i < count; ++i)
+    {
+        const double h = static_cast<double>(i) / count * 6.0;
+        const int sector = static_cast<int>(h) % 6;
+        const double f = h - std::floor(h);
+        const double q = 1.0 - f;
+        double r = 0.0, g = 0.0, b = 0.0;
+        switch (sector)
+        {
+            case 0:
+                r = 1.0;
+                g = f;
+                break;
+            case 1:
+                r = q;
+                g = 1.0;
+                break;
+            case 2:
+                g = 1.0;
+                b = f;
+                break;
+            case 3:
+                g = q;
+                b = 1.0;
+                break;
+            case 4:
+                r = f;
+                b = 1.0;
+                break;
+            default:
+                r = 1.0;
+                b = q;
+                break;
+        }
+        colors[i] = Pack(255, static_cast<int>(std::lround(r * 255.0)),
+                         static_cast<int>(std::lround(g * 255.0)),
+                         static_cast<int>(std::lround(b * 255.0)));
+    }
+
+    for (double radius : {256.0, 280.0, 300.0})
+    {
+        float ringPoints[count * 2];
+        for (int i = 0; i < count; ++i)
+        {
+            const double angle = i * (2.0 * M_PI / count);
+            ringPoints[i * 2] = static_cast<float>(cx + radius * std::cos(angle));
+            ringPoints[i * 2 + 1] = static_cast<float>(cy + radius * std::sin(angle));
+        }
+        const auto start = std::chrono::steady_clock::now();
+        float originX = 0.0f, originY = 0.0f;
+        SurfacePtr surface(path_gradient::createSurface(ringPoints, count, colors, count, nullptr,
+                                                        false, 0, originX, originY,
+                                                        path_gradient::Limits{}));
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        CHECK(surface != nullptr);
+        // Generous enough for low-end software devices while still catching
+        // accidental O(pixels * triangles) extension scans.
+        CHECK(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count() < 5000);
+
+        int a, r, g, b;
+        Channels(SampleAt(surface.get(), originX, originY, cx, cy), a, r, g, b);
+        CHECK(a == 255);
+        CHECK(std::abs(r - 128) <= 8 && std::abs(g - 128) <= 8 && std::abs(b - 128) <= 8);
+        Channels(SampleAt(surface.get(), originX, originY, cx + radius - 2.0, cy), a, r, g, b);
+        CHECK(a == 255 && r > 200 && g < 55 && b < 55);
+        // Pixels far outside the polygon stay transparent; only the AA band is filled.
+        CHECK(ReadPixel(surface.get(), originX, originY, 0, 0) == 0u);
+    }
+}
+
+void TestEdgeExtensionBand()
+{
+    const float points[] = {10.0f, 10.0f, 110.0f, 10.0f, 10.0f, 110.0f};
+    const uint32_t colors[] = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
+    const float center[] = {10.0f, 10.0f};
+    float originX = 0.0f, originY = 0.0f;
+    SurfacePtr surface(path_gradient::createSurface(points, 3, colors, 3, center, true, 0xFFFFFFFFu,
+                                                    originX, originY));
+    CHECK(surface != nullptr);
+    // Surface origin is (9, 9), so covered cells satisfy x + y <= 101. The 2px
+    // Chebyshev band fills uncovered cells through x + y <= 104; farther cells
+    // stay transparent.
+    int a = 0, r = 0, g = 0, b = 0;
+    Channels(ReadPixel(surface.get(), originX, originY, 40, 40), a, r, g, b);
+    CHECK(a == 255 && r == 255 && g == 255 && b == 255);
+    Channels(ReadPixel(surface.get(), originX, originY, 52, 52), a, r, g, b);
+    CHECK(a == 255 && r == 255 && g == 255 && b == 255);
+    CHECK(ReadPixel(surface.get(), originX, originY, 53, 53) == 0u);
+    CHECK(ReadPixel(surface.get(), originX, originY, 100, 100) == 0u);
 }
 
 void TestDegenerateAndExtremeInputs()
@@ -282,7 +381,7 @@ void TestLimits()
                                            originY, tooFewPoints) == nullptr);
 
         uint64_t minimalWork = 0;
-        for (uint64_t limit = 162; limit <= 243; ++limit)
+        for (uint64_t limit = 162; limit <= 4096; ++limit)
         {
             path_gradient::Limits probe{81, limit, 3};
             SurfacePtr probeSurface(path_gradient::createSurface(tri, 3, colors, 3, nullptr,
@@ -312,6 +411,8 @@ int main()
 {
     TestMultiColorTriangle();
     TestHsvFanAndCenterColor();
+    TestLargeHsvRings();
+    TestEdgeExtensionBand();
     TestDegenerateAndExtremeInputs();
     TestLimits();
     std::puts("PathGradientContract passed");
