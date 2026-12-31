@@ -757,8 +757,13 @@ GlyphSnapshot RasterizeGlyph(FreeTypeFontRasterizer& rasterizer,
     snapshot.Gray = data->Gray;
     snapshot.Antialiased = data->Antialiased;
     snapshot.FullColored = data->FullColored;
-    snapshot.Pixels.resize(static_cast<size_t>(data->Pitch) * data->BlackBoxY);
-    std::memcpy(snapshot.Pixels.data(), data->GetData(), snapshot.Pixels.size());
+    // Only BlackBoxX bytes per row are initialized; Pitch padding is unspecified.
+    snapshot.Pixels.resize(static_cast<size_t>(data->BlackBoxX) * data->BlackBoxY);
+    for (tjs_uint y = 0; y < data->BlackBoxY; ++y)
+    {
+        std::memcpy(snapshot.Pixels.data() + static_cast<size_t>(y) * data->BlackBoxX,
+                    data->GetData() + static_cast<size_t>(y) * data->Pitch, data->BlackBoxX);
+    }
     CHECK(snapshot.Antialiased == antialiased);
     CHECK(!snapshot.FullColored);
     data->Release();
@@ -799,6 +804,8 @@ void TestFallbackRasterizerOptions()
     TVPInitTVPGL();
     TVPInitFontNames();
     CHECK(TVPGetDefaultFontName() == ttstr(TJS_N("KrFallback")));
+    CHECK(TVPEnumFontsProc(TJS_N("fonts/primary.ttf")) > 0);
+    CHECK(TVPEnumFontsProc(TJS_N("fonts/bundled.ttf")) > 0);
     CHECK(TVPFindFont(TJS_N("KrPrimary")) != nullptr);
     CHECK(TVPFindFont(TJS_N("KrFallback")) != nullptr);
     CHECK(TVPFindFont(TJS_N("KrBundledX")) != nullptr);
@@ -862,6 +869,38 @@ void TestFallbackRasterizerOptions()
                                                           entry.character, mode.antialiased,
                                                           mode.hinting);
             CheckGlyphSnapshot(actual, expected);
+        }
+
+        // Pollute the fallback face through bitmap lookup, then switch only the
+        // primary face. Fallback measurements must still follow the primary.
+        for (const auto& mode : modes)
+        {
+            RasterizeGlyph(fallbackRasterizer, primaryFont, entry.character, mode.antialiased,
+                           mode.hinting);
+            RasterizeGlyph(fallbackRasterizer, primaryFont, static_cast<tjs_wchar>('A'),
+                           !mode.antialiased, !mode.hinting);
+
+            fallbackRasterizer.ApplyFont(primaryFont);
+            tjs_int actualW = 0, actualH = 0;
+            fallbackRasterizer.GetTextExtent(entry.character, actualW, actualH);
+            RasterizeGlyph(directRasterizer, fallbackFont, entry.character, !mode.antialiased,
+                           !mode.hinting);
+            tjs_int expectedW = 0, expectedH = 0;
+            directRasterizer.GetTextExtent(entry.character, expectedW, expectedH);
+            CHECK(actualW == expectedW);
+            CHECK(actualH == expectedH);
+
+            std::vector<tjs_wchar> text{entry.character};
+            tTVPRect actualRect{};
+            fallbackRasterizer.GetGlyphDrawRect(text, actualRect);
+
+            directRasterizer.ApplyFont(fallbackFont);
+            tTVPRect expectedRect{};
+            directRasterizer.GetGlyphDrawRect(text, expectedRect);
+            CHECK(actualRect.left == expectedRect.left);
+            CHECK(actualRect.top == expectedRect.top);
+            CHECK(actualRect.right == expectedRect.right);
+            CHECK(actualRect.bottom == expectedRect.bottom);
         }
     }
 

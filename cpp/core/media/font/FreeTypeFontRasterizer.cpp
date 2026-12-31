@@ -30,6 +30,12 @@ void ApplyRasterizationOptions(tFreeTypeFace* face, bool antialiased, bool hinti
         // face->ClearOption( TVP_FACE_OPTIONS_FORCE_AUTO_HINTING );
     }
 }
+
+void SyncRasterizationOptions(tFreeTypeFace* target, const tFreeTypeFace* source)
+{
+    ApplyRasterizationOptions(target, !source->GetOption(TVP_FACE_OPTIONS_NO_ANTIALIASING),
+                              !source->GetOption(TVP_FACE_OPTIONS_NO_HINTING));
+}
 } // namespace
 
 void FreeTypeFontRasterizer::ApplyFallbackFace(tFreeTypeFace*& target, const ttstr& name)
@@ -52,6 +58,7 @@ template <typename Lookup> bool FreeTypeFontRasterizer::TryFallback(Lookup looku
     if (Face->GetFontName() != TVPGetDefaultFontName())
     {
         ApplyFallbackFace(FaceFallback, TVPGetDefaultFontName());
+        SyncRasterizationOptions(FaceFallback, Face);
         if (lookup(FaceFallback))
             return true;
     }
@@ -59,6 +66,7 @@ template <typename Lookup> bool FreeTypeFontRasterizer::TryFallback(Lookup looku
     if (secondary.IsEmpty() || Face->GetFontName() == secondary)
         return false;
     ApplyFallbackFace(BundledFace, secondary);
+    SyncRasterizationOptions(BundledFace, Face);
     return lookup(BundledFace);
 }
 
@@ -222,7 +230,6 @@ tTVPCharacterData* FreeTypeFontRasterizer::GetBitmap(const tTVPFontAndCharacterD
     {
         TryFallback([&](tFreeTypeFace* fallback)
         {
-            ApplyRasterizationOptions(fallback, font.Antialiased, font.Hinting);
             data = fallback->GetGlyphFromCharcode(font.Character);
             if (data && fallback != Face)
                 data->OriginY += Face->GetAscent() - fallback->GetAscent();
