@@ -2909,3 +2909,149 @@ impl Renderer {
         result
     }
 }
+
+#[cfg(test)]
+mod frame_budget_tests {
+    use super::*;
+
+    const QUAD_VERTS: [f32; 16] = [
+        -1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, -1.0, -1.0, 0.0, 1.0, 1.0, -1.0, 1.0, 1.0,
+    ];
+    const QUAD_INDICES: [u16; 6] = [0, 2, 1, 1, 2, 3];
+
+    fn test_renderer() -> Option<(Device, Queue, Renderer)> {
+        let instance = Instance::new(InstanceDescriptor {
+            backends: Backends::METAL | Backends::VULKAN,
+            ..InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&DeviceDescriptor::default())).ok()?;
+        let renderer = Renderer::new(&device, &queue);
+        Some((device, queue, renderer))
+    }
+
+    fn draw<'a>(
+        target: u64,
+        texture: u64,
+        vertices: &'a [f32],
+        indices: &'a [u16],
+    ) -> MeshDraw<'a> {
+        MeshDraw {
+            target,
+            texture,
+            mask: 0,
+            flags: 0,
+            blend: 30,
+            opacity: 0.25,
+            modulation: [1.0; 4],
+            uniform_color: [0.0; 4],
+            vertices,
+            indices,
+            scissor: None,
+        }
+    }
+
+    fn assert_overlays(pixels: &[u8], draws: usize) {
+        let expected = ((1.0 - 0.75f64.powi(draws as i32)) * 255.0).round() as i32;
+        for (i, pixel) in pixels.chunks_exact(4).enumerate() {
+            for ch in 0..4 {
+                let got = i32::from(pixel[ch]);
+                assert!(
+                    (got - expected).abs() <= 3,
+                    "pixel {i} channel {ch}: got {got} expected {expected}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn mesh_frame_budget_exact_boundaries_accumulation_and_reset() {
+        let Some((_device, _queue, mut r)) = test_renderer() else {
+            return;
+        };
+        let tex = r.create_texture(1, 1);
+        assert!(r.upload_texture(tex, 0, 0, 1, 1, 4, &[255; 4]));
+        let dst = r.create_target(4, 4);
+        assert!(r.clear_target(dst, 0));
+        assert!(r.flush_and_poll().is_ok());
+
+        let max_per_draw = MAX_VERTICES as usize;
+        let budget_vertices = MAX_FRAME_VERTEX_FLOATS / 8;
+        assert_eq!(budget_vertices, 8 * max_per_draw);
+
+        let mut max_vertices = vec![0.0f32; max_per_draw * 4];
+        max_vertices[..QUAD_VERTS.len()].copy_from_slice(&QUAD_VERTS);
+        let near_vertices = &max_vertices[..(max_per_draw - 1) * 4];
+        let small_vertices = &max_vertices[..QUAD_VERTS.len()];
+
+        // Near threshold: one vertex below the frame budget must stay in the
+        // current frame (no flush, no partial submission).
+        for _ in 0..7 {
+            assert!(r.draw_mesh(&draw(dst, tex, &max_vertices, &QUAD_INDICES)));
+        }
+        assert!(r.draw_mesh(&draw(dst, tex, near_vertices, &QUAD_INDICES)));
+        assert_eq!(r.frame.vertices.len(), budget_vertices - 1);
+        assert_eq!(r.frame.draws.len(), 8);
+        assert_eq!(r.frame.cmds.len(), 8);
+        assert!(r.vertex_buf.is_none());
+
+        // Exceeding by one draw flushes the exact pending batch, then queues the
+        // new draw in a fresh frame. All nine overlays must execute exactly once.
+        assert!(r.draw_mesh(&draw(dst, tex, small_vertices, &QUAD_INDICES)));
+        assert_eq!(r.frame.vertices.len(), 4);
+        assert_eq!(r.frame.draws.len(), 1);
+        assert_eq!(r.frame.cmds.len(), 1);
+        assert!(r.vertex_buf.is_some());
+        let mut pixels = [0u8; 64];
+        assert!(r.read_target_top_down(dst, &mut pixels, 16));
+        assert_overlays(&pixels, 9);
+
+        // Exact threshold: eight maximum-size draws fill the budget exactly and
+        // must not flush until the next draw arrives.
+        assert!(r.clear_target(dst, 0));
+        assert!(r.flush_and_poll().is_ok());
+        for _ in 0..8 {
+            assert!(r.draw_mesh(&draw(dst, tex, &max_vertices, &QUAD_INDICES)));
+        }
+        assert_eq!(r.frame.vertices.len(), budget_vertices);
+        assert_eq!(r.frame.draws.len(), 8);
+        assert_eq!(r.frame.cmds.len(), 8);
+        assert!(r.draw_mesh(&draw(dst, tex, small_vertices, &QUAD_INDICES)));
+        assert_eq!(r.frame.vertices.len(), 4);
+        assert_eq!(r.frame.draws.len(), 1);
+        assert_eq!(r.frame.cmds.len(), 1);
+        let mut pixels = [0u8; 64];
+        assert!(r.read_target_top_down(dst, &mut pixels, 16));
+        assert_overlays(&pixels, 9);
+
+        // Reset: after the frame is retired, eight more maximum draws fit in a
+        // fresh budget. Discarding that frame must also reset its accounting.
+        assert!(r.clear_target(dst, 0));
+        assert!(r.flush_and_poll().is_ok());
+        for _ in 0..8 {
+            assert!(r.draw_mesh(&draw(dst, tex, &max_vertices, &QUAD_INDICES)));
+        }
+        assert_eq!(r.frame.draws.len(), 8);
+        assert_eq!(r.frame.vertices.len(), budget_vertices);
+        r.discard_frame();
+        assert_eq!(r.frame.draws.len(), 0);
+        assert_eq!(r.frame.vertices.len(), 0);
+
+        assert!(r.draw_mesh(&draw(dst, tex, small_vertices, &QUAD_INDICES)));
+        let mut pixels = [0u8; 64];
+        assert!(r.read_target_top_down(dst, &mut pixels, 16));
+        assert_overlays(&pixels, 1);
+
+        // A rejected oversized draw must return false without mutating the
+        // pending frame or causing duplicate/missing work.
+        let oversized_vertices = vec![0.0f32; (MAX_VERTICES as usize + 1) * 4];
+        assert!(!r.draw_mesh(&draw(dst, tex, &oversized_vertices, &QUAD_INDICES)));
+        assert_eq!(r.frame.draws.len(), 0);
+        assert_eq!(r.frame.vertices.len(), 0);
+        assert!(r.flush_and_poll().is_ok());
+        let mut pixels = [0u8; 64];
+        assert!(r.read_target_top_down(dst, &mut pixels, 16));
+        assert_overlays(&pixels, 1);
+    }
+}
