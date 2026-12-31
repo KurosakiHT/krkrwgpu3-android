@@ -431,18 +431,29 @@ inline bool GetPerspectiveTransform(
 }
 
 inline uint32_t SampleWarp(const uint8_t* src, int w, int h, int pitch,
-                           float x, float y, int mode, bool rectEdges)
+                           float x, float y, int mode, bool rectEdges,
+                           bool* covered = nullptr)
 {
     if (rectEdges)
     {
         // Test coverage in edge coordinates, then sample in texel-center coordinates.
         if (!(x >= 0 && x < w && y >= 0 && y < h))
+        {
+            if (covered)
+                *covered = false;
             return 0;
+        }
         x = std::clamp(x - 0.5f, 0.0f, float(w - 1));
         y = std::clamp(y - 0.5f, 0.0f, float(h - 1));
     }
     else if (x < 0.5f || x >= w - 0.5f || y < 0.5f || y >= h - 0.5f)
+    {
+        if (covered)
+            *covered = false;
         return 0;
+    }
+    if (covered)
+        *covered = true;
     return mode == 0 ? SampleNearest(src, w, h, pitch, x, y)
                      : SampleBilinear(src, w, h, pitch, x, y);
 }
@@ -456,7 +467,7 @@ inline void WarpAffineRGBA(
     const uint8_t* src, int srcW, int srcH, int srcPitch,
     uint8_t* dst, int dstW, int dstH, int dstPitch,
     const double* mat6, // [a,b,c,d,e,f] forward transform: dst = A * src + b
-    int mode, bool rectEdges)
+    int mode, bool rectEdges, uint8_t* coverage = nullptr)
 {
     // Invert the affine matrix: compute inverse of [[a,b],[d,e]] and adjust translation
     double a = mat6[0], b = mat6[1], c = mat6[2];
@@ -466,6 +477,8 @@ inline void WarpAffineRGBA(
     if (fabs(det) < 1e-15)
     {
         memset(dst, 0, dstPitch * dstH);
+        if (coverage)
+            memset(coverage, 0, static_cast<size_t>(dstW) * dstH);
         return;
     }
     double invDet = 1.0 / det;
@@ -478,13 +491,18 @@ inline void WarpAffineRGBA(
     for (int y = 0; y < dstH; ++y)
     {
         uint8_t* dline = dst + y * dstPitch;
+        uint8_t* cline = coverage ? coverage + static_cast<size_t>(y) * dstW : nullptr;
         for (int x = 0; x < dstW; ++x)
         {
             double cx = x + 0.5;
             double cy = y + 0.5;
             float sx = (float)(invA * cx + invB * cy + invC);
             float sy = (float)(invD * cx + invE * cy + invF);
-            *(uint32_t*)dline = SampleWarp(src, srcW, srcH, srcPitch, sx, sy, mode, rectEdges);
+            bool covered = false;
+            *(uint32_t*)dline =
+                SampleWarp(src, srcW, srcH, srcPitch, sx, sy, mode, rectEdges, &covered);
+            if (cline)
+                cline[x] = covered ? 1 : 0;
             dline += 4;
         }
     }
@@ -501,7 +519,7 @@ inline void WarpPerspectiveRGBA(
     const uint8_t* src, int srcW, int srcH, int srcPitch,
     uint8_t* dst, int dstW, int dstH, int dstPitch,
     const double* mat8, // [a,b,c,d,e,f,g,h]
-    int mode, bool rectEdges = false)
+    int mode, bool rectEdges = false, uint8_t* coverage = nullptr)
 {
     // For perspective transform, we iterate over destination pixels
     // and compute source coordinates using the inverse transform.
@@ -518,6 +536,8 @@ inline void WarpPerspectiveRGBA(
     if (fabs(det) < 1e-15)
     {
         memset(dst, 0, dstPitch * dstH);
+        if (coverage)
+            memset(coverage, 0, static_cast<size_t>(dstW) * dstH);
         return;
     }
     double invDet = 1.0 / det;
@@ -536,6 +556,7 @@ inline void WarpPerspectiveRGBA(
     for (int y = 0; y < dstH; ++y)
     {
         uint8_t* dline = dst + y * dstPitch;
+        uint8_t* cline = coverage ? coverage + static_cast<size_t>(y) * dstW : nullptr;
         for (int x = 0; x < dstW; ++x)
         {
             // Apply inverse perspective transform
@@ -545,12 +566,18 @@ inline void WarpPerspectiveRGBA(
             if (fabs(denom) < 1e-12)
             {
                 *(uint32_t*)dline = 0;
+                if (cline)
+                    cline[x] = 0;
                 dline += 4;
                 continue;
             }
             float sx = (float)((invA * cx + invB * cy + invC) / denom);
             float sy = (float)((invD * cx + invE * cy + invF) / denom);
-            *(uint32_t*)dline = SampleWarp(src, srcW, srcH, srcPitch, sx, sy, mode, rectEdges);
+            bool covered = false;
+            *(uint32_t*)dline =
+                SampleWarp(src, srcW, srcH, srcPitch, sx, sy, mode, rectEdges, &covered);
+            if (cline)
+                cline[x] = covered ? 1 : 0;
             dline += 4;
         }
     }
@@ -2841,6 +2868,37 @@ private:
         return tempTexture;
     }
 
+    // Only touch covered spans so warp fallback leaves clear=false background intact.
+    static void RenderWarpCoverage(tTVPRenderMethod_Software* method,
+                                   iTVPTexture2D* target,
+                                   const tTVPRect& rcclip,
+                                   iTVPTexture2D* source,
+                                   const uint8_t* coverage,
+                                   int width,
+                                   int height)
+    {
+        for (int y = 0; y < height; ++y)
+        {
+            const uint8_t* row = coverage + static_cast<size_t>(y) * width;
+            int x = 0;
+            while (x < width)
+            {
+                while (x < width && !row[x])
+                    ++x;
+                const int begin = x;
+                while (x < width && row[x])
+                    ++x;
+                if (begin >= x)
+                    continue;
+                const tTVPRect srcRect(begin, y, x, y + 1);
+                const tTVPRect dstRect(rcclip.left + begin, rcclip.top + y,
+                                       rcclip.left + x, rcclip.top + y + 1);
+                method->DoRender(target, dstRect, target, dstRect, source, srcRect, nullptr,
+                                 srcRect);
+            }
+        }
+    }
+
     tjs_int32 _drawCount;
 
 public:
@@ -3846,8 +3904,11 @@ public:
 
         int dst_img_w = rcclip.get_width();
         int dst_img_h = rcclip.get_height();
+        if (dst_img_w <= 0 || dst_img_h <= 0)
+            return;
         size_t dstPitch = (dst_img_w * 4 + 7) & ~7;
         uint8_t* dstData = new uint8_t[dstPitch * dst_img_h];
+        std::vector<uint8_t> coverage(static_cast<size_t>(dst_img_w) * dst_img_h, 0);
 
         if (isSrcRect && checkQuadSquared(dstpt))
         {
@@ -3860,7 +3921,7 @@ public:
             TVPImageUtils::WarpAffineRGBA(
                 sdata, src_img_w, src_img_h, spitch,
                 dstData, dst_img_w, dst_img_h, (int)dstPitch,
-                affineMat, stretchMode[StretchType], true);
+                affineMat, stretchMode[StretchType], true, coverage.data());
         }
         else
         {
@@ -3869,15 +3930,14 @@ public:
             TVPImageUtils::WarpPerspectiveRGBA(
                 sdata, src_img_w, src_img_h, spitch,
                 dstData, dst_img_w, dst_img_h, (int)dstPitch,
-                perspMat, stretchMode[StretchType], isSrcRect);
+                perspMat, stretchMode[StretchType], isSrcRect, coverage.data());
         }
 
         iTVPTexture2D* tmp =
             new tTVPSoftwareTexture2D_static(dstData, (int)dstPitch, dst_img_w,
                                                 dst_img_h, TVPTextureFormat::RGBA);
-        tTVPRect rc(0, 0, dst_img_w, dst_img_h);
-        ((tTVPRenderMethod_Software*)method)
-            ->DoRender(target, rcclip, target, rcclip, tmp, rc, nullptr, rc);
+        RenderWarpCoverage(static_cast<tTVPRenderMethod_Software*>(method), target, rcclip, tmp,
+                           coverage.data(), dst_img_w, dst_img_h);
         tmp->Release();
         delete[] dstData;
     }
@@ -4998,8 +5058,15 @@ public:
                 int spitch = src->GetPitch();
                 sdata = (const uint8_t*)src->GetPixelData();
                 int dst_img_w = rcclip.get_width(), dst_img_h = rcclip.get_height();
+                if (dst_img_w <= 0 || dst_img_h <= 0)
+                {
+                    dstpt += 4;
+                    srcpt += 4;
+                    continue;
+                }
                 size_t dstPitch = (dst_img_w * 4 + 7) & ~7;
                 uint8_t* dstData = new uint8_t[dstPitch * dst_img_h];
+                std::vector<uint8_t> coverage(static_cast<size_t>(dst_img_w) * dst_img_h, 0);
                 int src_img_w = src->GetWidth(), src_img_h = src->GetHeight();
 
                 // upper-left, upper-right, bottom-right, bottom-left
@@ -5013,14 +5080,12 @@ public:
                 TVPImageUtils::WarpPerspectiveRGBA(
                     sdata, src_img_w, src_img_h, spitch,
                     dstData, dst_img_w, dst_img_h, (int)dstPitch,
-                    perspMat, stretchMode[StretchType]);
+                    perspMat, stretchMode[StretchType], false, coverage.data());
 
                 iTVPTexture2D* tmp = new tTVPSoftwareTexture2D_static(
                     dstData, (int)dstPitch, dst_img_w, dst_img_h, TVPTextureFormat::RGBA);
-                tTVPRect rc(0, 0, dst_img_w, dst_img_h);
-
-                ((tTVPRenderMethod_Software*)method)
-                    ->DoRender(target, rcclip, target, rcclip, tmp, rc, nullptr, rc);
+                RenderWarpCoverage(static_cast<tTVPRenderMethod_Software*>(method), target, rcclip,
+                                   tmp, coverage.data(), dst_img_w, dst_img_h);
                 tmp->Release();
                 delete[] dstData;
             }

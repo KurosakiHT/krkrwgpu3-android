@@ -37,6 +37,15 @@ function(add_render_contracts)
         "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../core/layer_contract.cpp")
     target_compile_options(layer_contract PRIVATE -UNDEBUG)
     target_link_libraries(layer_contract PRIVATE krkrwgpu3)
+    add_executable(render_font_contract EXCLUDE_FROM_ALL
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../core/render_font_contract.cpp")
+    target_compile_options(render_font_contract PRIVATE -UNDEBUG)
+    if(KR_WGPU_ACTIVE)
+        target_compile_definitions(render_font_contract PRIVATE KR_CONTRACT_WGPU=1)
+        target_include_directories(render_font_contract PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/rust/presenter")
+    endif()
+    target_link_libraries(render_font_contract PRIVATE krkrwgpu3)
     add_executable(debug_contract EXCLUDE_FROM_ALL
         "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../core/debug_contract.cpp")
     target_compile_options(debug_contract PRIVATE -UNDEBUG)
