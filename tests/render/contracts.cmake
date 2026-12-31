@@ -46,6 +46,10 @@ function(add_render_contracts)
             "${CMAKE_CURRENT_SOURCE_DIR}/rust/presenter")
     endif()
     target_link_libraries(render_font_contract PRIVATE krkrwgpu3)
+    add_executable(path_gradient_contract EXCLUDE_FROM_ALL
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../core/path_gradient_contract.cpp")
+    target_compile_options(path_gradient_contract PRIVATE -UNDEBUG)
+    target_link_libraries(path_gradient_contract PRIVATE krkrwgpu3 plutovg::plutovg)
     add_executable(debug_contract EXCLUDE_FROM_ALL
         "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../core/debug_contract.cpp")
     target_compile_options(debug_contract PRIVATE -UNDEBUG)

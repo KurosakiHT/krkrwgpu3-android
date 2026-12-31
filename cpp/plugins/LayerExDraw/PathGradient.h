@@ -4,12 +4,34 @@
 #include <plutovg.h>
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 // Rasterizes GDI+ BrushTypePathGradient polygon fills into a premultiplied
 // ARGB32 plutovg surface. Colors are TJS/GDI+ 0xAARRGGBB values.
 namespace path_gradient {
+
+// A bounded surface keeps the RGBA surface plus the 1-byte coverage mask to at
+// most 40 MiB (8 Mi pixels * 5 bytes). Work counts pixel scans and barycentric
+// tests; the 4x allowance covers normal multi-vertex fills while bounding the
+// O(pixels * triangles) edge-extension fallback.
+inline constexpr uint64_t kMaxSurfacePixels = 8ull * 1024ull * 1024ull;
+inline constexpr uint64_t kMaxWorkUnits = 4ull * kMaxSurfacePixels;
+inline constexpr int kMaxPoints = 8192;
+
+struct Limits
+{
+    uint64_t maxPixels = kMaxSurfacePixels;
+    uint64_t maxWork = kMaxWorkUnits;
+    int maxPoints = kMaxPoints;
+};
+
+inline bool withinLimits(uint64_t pixels, uint64_t work, const Limits& limits = Limits{})
+{
+    return pixels <= limits.maxPixels && work <= limits.maxWork;
+}
 
 struct Color
 {
@@ -111,26 +133,76 @@ inline Triangle makeTriangle(const Vec2& v0, const Vec2& v1, const Vec2& v2, con
     return tri;
 }
 
-// Returns nullptr for degenerate input so callers can keep the radial fallback.
+struct PixelBounds
+{
+    int x0 = 0, y0 = 0, x1 = -1, y1 = -1;
+
+    uint64_t count() const
+    {
+        if (x0 > x1 || y0 > y1)
+            return 0;
+        return static_cast<uint64_t>(x1 - x0 + 1) * static_cast<uint64_t>(y1 - y0 + 1);
+    }
+};
+
+inline int clampPixelCoord(double value, int limit)
+{
+    if (!(value > 0.0))
+        return 0;
+    if (value >= static_cast<double>(limit - 1))
+        return limit - 1;
+    return static_cast<int>(value);
+}
+
+inline PixelBounds trianglePixelBounds(const Triangle& tri, float originX, float originY,
+                                       int width, int height)
+{
+    PixelBounds b;
+    b.x0 = clampPixelCoord(std::floor(tri.minX - static_cast<double>(originX) - 0.5), width);
+    b.x1 = clampPixelCoord(std::ceil(tri.maxX - static_cast<double>(originX) - 0.5), width);
+    b.y0 = clampPixelCoord(std::floor(tri.minY - static_cast<double>(originY) - 0.5), height);
+    b.y1 = clampPixelCoord(std::ceil(tri.maxY - static_cast<double>(originY) - 0.5), height);
+    return b;
+}
+
+struct SurfaceDeleter
+{
+    void operator()(plutovg_surface_t* surface) const
+    {
+        if (surface)
+            plutovg_surface_destroy(surface);
+    }
+};
+
+// Returns nullptr for degenerate, oversized or over-budget input so callers can
+// keep the existing radial fallback without retaining partial output.
 inline plutovg_surface_t* createSurface(const float* pointXY, int pointCount,
                                         const uint32_t* surroundColors, int colorCount,
                                         const float* centerPointXY, bool hasCenterColor,
-                                        uint32_t centerColor, float& originX, float& originY)
+                                        uint32_t centerColor, float& originX, float& originY,
+                                        const Limits& limits = Limits{})
 {
-    if (!pointXY || pointCount < 3)
+    if (!pointXY || pointCount < 3 || pointCount > limits.maxPoints)
         return nullptr;
 
     double minX = pointXY[0], maxX = pointXY[0];
     double minY = pointXY[1], maxY = pointXY[1];
+    if (!std::isfinite(minX) || !std::isfinite(minY))
+        return nullptr;
     for (int i = 1; i < pointCount; ++i)
     {
         double x = pointXY[i * 2];
         double y = pointXY[i * 2 + 1];
+        if (!std::isfinite(x) || !std::isfinite(y))
+            return nullptr;
         minX = std::min(minX, x);
         maxX = std::max(maxX, x);
         minY = std::min(minY, y);
         maxY = std::max(maxY, y);
     }
+    if (centerPointXY &&
+        (!std::isfinite(centerPointXY[0]) || !std::isfinite(centerPointXY[1])))
+        return nullptr;
 
     double spanX = maxX - minX;
     double spanY = maxY - minY;
@@ -154,6 +226,12 @@ inline plutovg_surface_t* createSurface(const float* pointXY, int pointCount,
         return nullptr;
     int width = (int)widthLL;
     int height = (int)heightLL;
+    const uint64_t pixelCount = static_cast<uint64_t>(width) * static_cast<uint64_t>(height);
+    if (pixelCount > limits.maxPixels)
+        return nullptr;
+
+    originX = (float)x0;
+    originY = (float)y0;
 
     std::vector<Color> colors((size_t)pointCount);
     if (surroundColors && colorCount > 0)
@@ -242,32 +320,44 @@ inline plutovg_surface_t* createSurface(const float* pointXY, int pointCount,
     if (triangles.empty())
         return nullptr;
 
-    plutovg_surface_t* surface = plutovg_surface_create(width, height);
+    std::vector<PixelBounds> bounds;
+    bounds.reserve(triangles.size());
+    uint64_t fillWork = 0;
+    for (const Triangle& tri : triangles)
+    {
+        PixelBounds b = trianglePixelBounds(tri, originX, originY, width, height);
+        uint64_t count = b.count();
+        if (fillWork > limits.maxWork || count > limits.maxWork - fillWork)
+            return nullptr;
+        fillWork += count;
+        bounds.push_back(b);
+    }
+    if (pixelCount > limits.maxWork)
+        return nullptr;
+    uint64_t work = pixelCount;
+    if (fillWork > limits.maxWork - work)
+        return nullptr;
+    work += fillWork;
+
+    std::unique_ptr<plutovg_surface_t, SurfaceDeleter> surface(
+        plutovg_surface_create(width, height));
     if (!surface)
         return nullptr;
 
-    originX = (float)x0;
-    originY = (float)y0;
-    unsigned char* data = plutovg_surface_get_data(surface);
-    int stride = plutovg_surface_get_stride(surface);
-    std::vector<unsigned char> covered((size_t)width * (size_t)height, 0);
+    unsigned char* data = plutovg_surface_get_data(surface.get());
+    int stride = plutovg_surface_get_stride(surface.get());
+    std::vector<unsigned char> covered(static_cast<size_t>(pixelCount), 0);
 
     // Fill pixels covered by each triangle.
-    for (const Triangle& tri : triangles)
+    for (size_t ti = 0; ti < triangles.size(); ++ti)
     {
-        int ix0 = (int)std::floor(tri.minX - (double)originX - 0.5);
-        int ix1 = (int)std::ceil(tri.maxX - (double)originX - 0.5);
-        int iy0 = (int)std::floor(tri.minY - (double)originY - 0.5);
-        int iy1 = (int)std::ceil(tri.maxY - (double)originY - 0.5);
-        ix0 = std::max(0, std::min(width - 1, ix0));
-        ix1 = std::max(0, std::min(width - 1, ix1));
-        iy0 = std::max(0, std::min(height - 1, iy0));
-        iy1 = std::max(0, std::min(height - 1, iy1));
-        for (int y = iy0; y <= iy1; ++y)
+        const Triangle& tri = triangles[ti];
+        const PixelBounds& pb = bounds[ti];
+        for (int y = pb.y0; y <= pb.y1; ++y)
         {
             double py = (double)originY + y + 0.5;
             uint32_t* row = (uint32_t*)(data + (size_t)y * (size_t)stride);
-            for (int x = ix0; x <= ix1; ++x)
+            for (int x = pb.x0; x <= pb.x1; ++x)
             {
                 double px = (double)originX + x + 0.5;
                 double w0, w1, w2;
@@ -293,6 +383,9 @@ inline plutovg_surface_t* createSurface(const float* pointXY, int pointCount,
             size_t index = (size_t)y * (size_t)width + (size_t)x;
             if (covered[index])
                 continue;
+            if (work > limits.maxWork || triangles.size() > limits.maxWork - work)
+                return nullptr;
+            work += triangles.size();
             double px = (double)originX + x + 0.5;
             const Triangle* best = nullptr;
             double bestMin = -1e300;
@@ -321,7 +414,7 @@ inline plutovg_surface_t* createSurface(const float* pointXY, int pointCount,
         }
     }
 
-    return surface;
+    return surface.release();
 }
 
 } // namespace path_gradient

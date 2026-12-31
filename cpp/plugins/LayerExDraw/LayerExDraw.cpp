@@ -646,7 +646,8 @@ static SoftBrush* createBrush(const tTJSVariant colorOrBrush)
                     hasCenterPoint = true;
                 }
 
-                if (points.size() >= 3)
+                if (points.size() >= 3 &&
+                    points.size() <= static_cast<size_t>(path_gradient::kMaxPoints))
                 {
                     std::vector<float> pointXY(points.size() * 2);
                     for (size_t i = 0; i < points.size(); ++i)
