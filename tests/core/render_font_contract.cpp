@@ -245,13 +245,14 @@ void TestAffineRotation(iTVPRenderManager* mgr, const char* backend)
         const double rad = (angle == 90) ? (M_PI / 2.0) : (M_PI / 4.0);
         const double c = (angle == 90) ? 0.0 : std::cos(rad);
         const double s = (angle == 90) ? 1.0 : std::sin(rad);
+        const double center = (W - 1) * 0.5;
         t2DAffineMatrix matrix{};
         matrix.a = c;
         matrix.b = s;
         matrix.c = -s;
         matrix.d = c;
-        matrix.tx = 12.0 - 3.5 * c + 3.5 * s;
-        matrix.ty = 12.0 - 3.5 * s - 3.5 * c;
+        matrix.tx = center - 3.5 * c + 3.5 * s;
+        matrix.ty = center - 3.5 * s - 3.5 * c;
         const tTVPRect srcRect(0, 0, 8, 8);
         const tTVPRect dstRect(0, 0, W, H);
         tTVPRect updated;
@@ -263,29 +264,22 @@ void TestAffineRotation(iTVPRenderManager* mgr, const char* backend)
         {
             for (int x = 0; x < W; ++x)
             {
+                const double dx = x - center;
+                const double dy = y - center;
+                const double sx = 3.5 + c * dx + s * dy;
+                const double sy = 3.5 - s * dx + c * dy;
+                const bool inside = sx >= -0.5 && sx < 7.5 && sy >= -0.5 && sy < 7.5;
                 const uint32_t px = ReadPixel(dst, x, y);
-                if (angle == 90)
-                {
-                    const bool inside = x >= 8 && x < 16 && y >= 8 && y < 16;
-                    CHECK(px == (inside ? src : bg));
-                    covered += inside ? 1 : 0;
-                }
-                else
-                {
-                    CHECK(px == bg || px == src);
-                    covered += px == src ? 1 : 0;
-                }
+                CHECK(px == (inside ? src : bg));
+                covered += inside ? 1 : 0;
             }
         }
-        CHECK(covered > 0);
-        if (angle == 45)
-        {
-            CHECK(ReadPixel(dst, 12, 12) == src);
-            CHECK(ReadPixel(dst, 0, 0) == bg);
-            CHECK(ReadPixel(dst, W - 1, 0) == bg);
-            CHECK(ReadPixel(dst, 0, H - 1) == bg);
-            CHECK(ReadPixel(dst, W - 1, H - 1) == bg);
-        }
+        CHECK(covered == (angle == 90 ? 64 : 60));
+        CHECK(ReadPixel(dst, 12, 12) == src);
+        CHECK(ReadPixel(dst, 0, 0) == bg);
+        CHECK(ReadPixel(dst, W - 1, 0) == bg);
+        CHECK(ReadPixel(dst, 0, H - 1) == bg);
+        CHECK(ReadPixel(dst, W - 1, H - 1) == bg);
     }
 
     // One-pixel source tile next to magenta neighbors: rotation must not bleed
@@ -312,15 +306,23 @@ void TestAffineRotation(iTVPRenderManager* mgr, const char* backend)
         const uint32_t bg = PackPixel(kBg);
         const uint32_t green = PackPixel(kGreen);
         const uint32_t magenta = PackPixel(kMagenta);
+        int covered = 0;
         for (int y = 0; y < H; ++y)
         {
             for (int x = 0; x < W; ++x)
             {
+                const double dx = x - 10.0;
+                const double dy = y - 10.0;
+                const double u = (std::cos(M_PI / 4.0) * dx + std::sin(M_PI / 4.0) * dy) / 6.0;
+                const double v = (-std::sin(M_PI / 4.0) * dx + std::cos(M_PI / 4.0) * dy) / 6.0;
+                const bool inside = u >= -0.5 && u < 0.5 && v >= -0.5 && v < 0.5;
                 const uint32_t px = ReadPixel(dst, x, y);
-                CHECK(px == bg || px == green);
+                CHECK(px == (inside ? green : bg));
                 CHECK(px != magenta);
+                covered += inside ? 1 : 0;
             }
         }
+        CHECK(covered == 41);
         CHECK(ReadPixel(dst, 10, 10) == green);
     }
     std::printf("render_font_contract affine backend=%s passed\n", backend);
@@ -361,7 +363,8 @@ public:
             return TJS_S_OK;
         if (num >= 0 && num < 7)
         {
-            const tjs_int values[7] = {2, 2, 0, -2, 2, 0, 2};
+            // OriginY cancels the 20px font ascent in DrawGlyph and keeps the glyph on top.
+            const tjs_int values[7] = {2, 2, 0, 16, 2, 0, 2};
             *result = values[num];
             return TJS_S_OK;
         }
@@ -611,7 +614,7 @@ int main(int argc, char** argv)
     WriteFontFixtures(dir);
     InitFonts(dir);
 
-    iTVPRenderManager* mgr = TVPGetSoftwareRenderManager();
+    iTVPRenderManager* mgr = nullptr;
     if (backend == "wgpu")
     {
 #if defined(KR_CONTRACT_WGPU)
@@ -628,6 +631,7 @@ int main(int argc, char** argv)
     {
         TVPSettings.renderer = "software";
         krkrwgpu3::TVPInitializeRenderBackend();
+        mgr = TVPGetRenderManager(TJS_N("software"));
     }
 
     try
