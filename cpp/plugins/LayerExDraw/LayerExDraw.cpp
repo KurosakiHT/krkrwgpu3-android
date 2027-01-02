@@ -655,7 +655,7 @@ static SoftBrush* createBrush(const tTJSVariant colorOrBrush)
                         pointXY[i * 2] = (float)points[i].x;
                         pointXY[i * 2 + 1] = (float)points[i].y;
                     }
-                    float originX = 0.0f, originY = 0.0f;
+                    double originX = 0.0, originY = 0.0;
                     plutovg_surface_t* surface = path_gradient::createSurface(
                         pointXY.data(), (int)points.size(),
                         surroundColors.empty() ? nullptr : surroundColors.data(),

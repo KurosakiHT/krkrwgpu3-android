@@ -13,6 +13,7 @@
 #include "LayerBitmap.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <map>
 #include <vector>
@@ -116,6 +117,8 @@ tjs_error makeGlyphBitmapImpl(tTJSVariant *result,
     tTVPBaseTexture *image = layer->GetMainImage();
     if(!image)
         return TJS_S_OK;
+    if(!image->Is32BPP())
+        return TJS_S_OK;
 
     const tjs_int image_width = static_cast<tjs_int>(image->GetWidth());
     const tjs_int image_height = static_cast<tjs_int>(image->GetHeight());
@@ -125,8 +128,10 @@ tjs_error makeGlyphBitmapImpl(tTJSVariant *result,
     double distance_range = 1.0;
     if(param[0] && param[0]->Type() != tvtVoid)
         distance_range = param[0]->AsReal();
-    const int64_t scale =
-        static_cast<int64_t>(distance_range * 65536.0);
+    if(!std::isfinite(distance_range))
+        distance_range = 1.0;
+    distance_range = std::clamp(distance_range, 0.0, 1024.0);
+    const int64_t scale = static_cast<int64_t>(distance_range * 65536.0);
 
     tjs_int left = compatVariantInt(param, numparams, 1, 0);
     tjs_int top = compatVariantInt(param, numparams, 2, 0);
@@ -141,7 +146,7 @@ tjs_error makeGlyphBitmapImpl(tTJSVariant *result,
         return TJS_S_OK;
 
     const tjs_int pitch = image->GetPitchBytes();
-    if(pitch <= 0)
+    if(pitch < static_cast<int64_t>(image_width) * 4)
         return TJS_S_OK;
 
     std::vector<tjs_uint8> glyph(static_cast<size_t>(width) *

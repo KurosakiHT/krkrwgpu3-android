@@ -1451,7 +1451,8 @@ public:
                             const tTVPPointD* dstpt,
                             const tTVPPointD* srcpt,
                             const tRenderTexQuadArray& textures,
-                            bool perspective)
+                            bool perspective,
+                            bool affineBlt = false)
     {
         if (!method || !target || !dstpt || !srcpt || textures.size() != 1 ||
             !textures[0].first || !textures[0].second)
@@ -1484,10 +1485,11 @@ public:
                      isDoubleEqual(dstpt[2].y, dstpt[5].y);
             if (!isRect)
                 return false;
-            const double d0x = dstpt[0].x + 0.5;
-            const double d0y = dstpt[0].y + 0.5;
-            const double d5x = dstpt[5].x + 0.5;
-            const double d5y = dstpt[5].y + 0.5;
+            const double shift = affineBlt ? 0.5 : 0.0;
+            const double d0x = dstpt[0].x + shift;
+            const double d0y = dstpt[0].y + shift;
+            const double d5x = dstpt[5].x + shift;
+            const double d5y = dstpt[5].y + shift;
             if (!isNearInt(d0x) || !isNearInt(d0y) || !isNearInt(d5x) || !isNearInt(d5y) ||
                 !isNearInt(srcpt[0].x) || !isNearInt(srcpt[0].y) ||
                 !isNearInt(srcpt[5].x) || !isNearInt(srcpt[5].y))
@@ -1642,14 +1644,13 @@ public:
                         int vertexCount,
                         int primitiveCount,
                         bool quads,
+                        bool affineBlt,
                         const tRenderTexQuadArray& textures)
     {
         if (!method || !target || !dstpt || !srcpt || textures.size() != 1 ||
             !textures[0].first || primitiveCount <= 0 || vertexCount <= 0)
             return false;
-        const bool isAffinePair = !quads && primitiveCount == 2;
-        if (isAffinePair && StretchType == stNearest)
-            return false;
+        const bool isAffinePair = affineBlt && !quads && primitiveCount == 2;
         int blendCode = 0;
         float opacity = 1.0f;
         if (!ClassifyMeshMethod(method, blendCode, opacity))
@@ -1756,7 +1757,8 @@ public:
         cmd.texture = srcId;
         // Independent quads may reference different tiles. Triangle grids share
         // one source rectangle so internal edges must remain continuous.
-        cmd.flags = quads ? (1u << 30) : (1u << 29);
+        cmd.flags = (quads ? (1u << 30) : (1u << 29)) |
+                    (StretchType == stNearest ? (1u << 31) : 0u);
         cmd.blend = (uint32_t)blendCode;
         cmd.opacity = opacity;
         cmd.modulation[0] = cmd.modulation[1] = cmd.modulation[2] = cmd.modulation[3] = 1.0f;
@@ -1778,7 +1780,8 @@ public:
                           iTVPTexture2D* reftar,
                           const tTVPRect& rcclip,
                           const tTVPPointD* pttar,
-                          const tRenderTexQuadArray& textures) override
+                          const tRenderTexQuadArray& textures,
+                          bool affineBlt) override
     {
         if (textures.size() == 1 && textures[0].second && pttar)
         {
@@ -1794,10 +1797,10 @@ public:
             {
                 if (nTriangles == 2 &&
                     TryOperateRectQuad(method, target, reftar, rcclip, pttar, textures[0].second,
-                                       textures, false))
+                                       textures, false, affineBlt))
                     return;
                 if (TryOperateMesh(method, target, rcclip, pttar, textures[0].second,
-                                   nTriangles * 3, nTriangles, false, textures))
+                                   nTriangles * 3, nTriangles, false, affineBlt, textures))
                     return;
             }
         }
@@ -1811,7 +1814,7 @@ public:
         if (!pttar || !SyncFallbackInputs(target, reftar, textures))
             return;
         tTVPSoftwareRenderManager::OperateTriangles(method, nTriangles, target, reftar, rcclip,
-                                                   pttar, textures);
+                                                   pttar, textures, affineBlt);
     }
 
     void OperatePerspective(iTVPRenderMethod* method,
@@ -1840,7 +1843,7 @@ public:
                                        textures, true))
                     return;
                 if (TryOperateMesh(method, target, rcclip, pttar, textures[0].second,
-                                   nQuads * 4, nQuads, true, textures))
+                                   nQuads * 4, nQuads, true, false, textures))
                     return;
             }
         }

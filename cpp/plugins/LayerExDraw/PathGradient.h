@@ -155,7 +155,7 @@ inline int clampPixelCoord(double value, int limit)
     return static_cast<int>(value);
 }
 
-inline PixelBounds trianglePixelBounds(const Triangle& tri, float originX, float originY,
+inline PixelBounds trianglePixelBounds(const Triangle& tri, double originX, double originY,
                                        int width, int height)
 {
     PixelBounds b;
@@ -180,7 +180,7 @@ struct SurfaceDeleter
 inline plutovg_surface_t* createSurface(const float* pointXY, int pointCount,
                                         const uint32_t* surroundColors, int colorCount,
                                         const float* centerPointXY, bool hasCenterColor,
-                                        uint32_t centerColor, float& originX, float& originY,
+                                        uint32_t centerColor, double& originX, double& originY,
                                         const Limits& limits = Limits{})
 {
     if (!pointXY || pointCount < 3 || pointCount > limits.maxPoints)
@@ -231,8 +231,8 @@ inline plutovg_surface_t* createSurface(const float* pointXY, int pointCount,
     if (pixelCount > limits.maxPixels)
         return nullptr;
 
-    originX = (float)x0;
-    originY = (float)y0;
+    originX = static_cast<double>(x0);
+    originY = static_cast<double>(y0);
 
     std::vector<Color> colors((size_t)pointCount);
     if (surroundColors && colorCount > 0)

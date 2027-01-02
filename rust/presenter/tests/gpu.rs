@@ -441,8 +441,8 @@ fn mesh_mask_target_contract() {
     assert!(!r.draw_mesh(&MeshDraw { mask: dst, ..good }));
     assert!(!r.draw_mesh(&MeshDraw { blend: 6, ..good }));
     assert!(!r.draw_mesh(&MeshDraw { blend: 99, ..good }));
-    // Bit 31 is reserved (stencil bits 2..3 are valid motion extension flags).
-    assert!(!r.draw_mesh(&MeshDraw { flags: 1 << 31, ..good }));
+    // Bit 31 selects nearest-neighbor texture sampling.
+    assert!(r.draw_mesh(&MeshDraw { flags: 1 << 31, ..good }));
     assert!(!r.draw_mesh(&MeshDraw { indices: &[0, 2, 4], ..good }));
     assert!(!r.draw_mesh(&MeshDraw { vertices: &QUAD_VERTS[..12], ..good }));
     assert!(!r.draw_mesh(&MeshDraw { opacity: f32::NAN, ..good }));
@@ -1434,5 +1434,19 @@ fn filtered_atlas_edges_preserve_interior_and_separate_quads() {
     assert!(r.read_target(dst, &mut affine, 64));
     for (row, expected) in affine.chunks_exact(64).zip(out.chunks_exact(64)) {
         assert_eq!(&row[..32], &expected[..32]);
+    }
+
+    for uv_mode in [1 << 29, 1 << 30] {
+        assert!(r.clear_target(dst, 0));
+        assert!(r.draw_mesh(&MeshDraw {
+            flags: uv_mode | (1 << 31),
+            ..draw
+        }));
+        let mut nearest = [0; 16 * 8 * 4];
+        assert!(r.read_target(dst, &mut nearest, 64));
+        for pixel in nearest.chunks_exact(4) {
+            assert!(matches!(pixel[1], 0 | 100 | 200));
+            assert_eq!(pixel[3], 255);
+        }
     }
 }

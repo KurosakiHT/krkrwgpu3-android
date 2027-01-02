@@ -250,7 +250,11 @@ void TVPInitFontNames()
     if (TVPFontNames.GetCount() > 0)
     {
         // set default fontface name
-        TVPDefaultFontName = TVPFontNames.GetLast().GetKey();
+        const ttstr userFallback(TJS_N("TVP User Fallback"));
+        if (!TVPSettings.default_font.empty() && TVPFontNames.Find(userFallback))
+            TVPDefaultFontName = userFallback;
+        else
+            TVPDefaultFontName = TVPFontNames.GetLast().GetKey();
     }
 
     // check exePath + "/fonts/*.ttf"

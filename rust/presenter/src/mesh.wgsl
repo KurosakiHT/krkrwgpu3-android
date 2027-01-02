@@ -67,7 +67,16 @@ fn fs(in: VsOut) -> @location(0) vec4f {
     if (u.layer_code >= 100u && u.layer_code <= 110u) { return layer(in); }
     // Clamp after interpolation to preserve subpixel placement and interior gradients.
     let uv = clamp(in.uv, in.uv_bounds.xy, in.uv_bounds.zw);
-    var color = textureSampleLevel(source_texture, source_sampler, uv, 0.0);
+    var color: vec4f;
+    if ((u.flags & 64u) != 0u) {
+        let dimensions = vec2i(textureDimensions(source_texture));
+        let max_texel = dimensions - vec2i(1);
+        let texel = clamp(vec2i(floor(uv * vec2f(max_texel) + 0.5)),
+                          vec2i(0), max_texel);
+        color = textureLoad(source_texture, texel, 0);
+    } else {
+        color = textureSampleLevel(source_texture, source_sampler, uv, 0.0);
+    }
     // Reference alpha test uses texel.a * modulation.a * opacity only (mask
     // coverage multiplies the source color and uniform_color is not part of the
     // threshold input).

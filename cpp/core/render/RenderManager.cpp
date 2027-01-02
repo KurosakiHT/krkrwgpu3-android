@@ -3740,7 +3740,8 @@ public:
                                   iTVPTexture2D* reftar,
                                   const tTVPRect& rcclip,
                                   const tTVPPointD* pttar,
-                                  const tRenderTexQuadArray& textures) override
+                                  const tRenderTexQuadArray& textures,
+                                  bool affineBlt) override
     {
         ++_drawCount;
         assert(textures.size() == 1);
@@ -3762,7 +3763,7 @@ public:
             isDoubleEqual(dstpt[0].y, dstpt[1].y) && isDoubleEqual(dstpt[1].x, dstpt[5].x) &&
             isDoubleEqual(dstpt[0].x, dstpt[2].x) && isDoubleEqual(dstpt[2].y, dstpt[5].y);
 
-        while (isSrcRect && isDstRect)
+        while (affineBlt && isSrcRect && isDstRect)
         {
             const auto isNearInt = [](double v) { return std::abs(v - std::round(v)) < 1e-4; };
             const double d0x = dstpt[0].x + 0.5;
@@ -3869,16 +3870,16 @@ public:
         for (int i = 0; i < 4; ++i)
         {
             const int k = corners[i];
-            pts_src_x[i] = srcpt[k].x + (!isSrcRect && (k == 1 || k == 5) ? 1 : 0);
-            pts_src_y[i] = srcpt[k].y + (!isSrcRect && (k == 2 || k == 5) ? 1 : 0);
-            pts_dst_x[i] = dstpt[k].x - rcclip.left + (isSrcRect ? 0.5 : 0.0);
-            pts_dst_y[i] = dstpt[k].y - rcclip.top + (isSrcRect ? 0.5 : 0.0);
+            pts_src_x[i] = srcpt[k].x + (affineBlt && !isSrcRect && (k == 1 || k == 5) ? 1 : 0);
+            pts_src_y[i] = srcpt[k].y + (affineBlt && !isSrcRect && (k == 2 || k == 5) ? 1 : 0);
+            pts_dst_x[i] = dstpt[k].x - rcclip.left + (affineBlt && isSrcRect ? 0.5 : 0.0);
+            pts_dst_y[i] = dstpt[k].y - rcclip.top + (affineBlt && isSrcRect ? 0.5 : 0.0);
         }
 
         int src_img_w = src->GetWidth(), src_img_h = src->GetHeight();
         // AffineBlt supplies exclusive right/bottom edges. Crop before filtering
         // so a rotated tile cannot read its neighbors, even for a one-pixel axis.
-        if (isSrcRect)
+        if (affineBlt && isSrcRect)
         {
             for (int k : {0, 5})
             {

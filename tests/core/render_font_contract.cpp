@@ -378,6 +378,10 @@ class TemporaryGlyphDispatch final : public tTJSDispatch
 public:
     bool bitmapCalled = false;
     bool colorsCalled = false;
+    tjs_int width = 2;
+    tjs_int height = 2;
+    bool nonOctetBitmap = false;
+    bool truncatedBitmap = false;
 
     tjs_error PropGet(tjs_uint32 flag,
                       const tjs_char* membername,
@@ -409,15 +413,20 @@ public:
         if (num >= 0 && num < 7)
         {
             // OriginY cancels the 20px font ascent in DrawGlyph and keeps the glyph on top.
-            const tjs_int values[7] = {2, 2, 0, 16, 2, 0, 2};
+            const tjs_int values[7] = {width, height, 0, 16, 2, 0, 2};
             *result = values[num];
             return TJS_S_OK;
         }
         if (num == 7)
         {
             bitmapCalled = true;
+            if (nonOctetBitmap)
+            {
+                *result = static_cast<tjs_int>(1);
+                return TJS_S_OK;
+            }
             const tjs_uint8 pixels[4] = {255, 255, 255, 255};
-            tTJSVariantOctet* octet = TJSAllocVariantOctet(pixels, 4);
+            tTJSVariantOctet* octet = TJSAllocVariantOctet(pixels, truncatedBitmap ? 3 : 4);
             *result = octet;
             octet->Release();
             return TJS_S_OK;
@@ -449,6 +458,91 @@ void TestDrawGlyphTemporaryGetter(iTVPRenderManager* mgr)
         for (int x = 0; x < 16; ++x)
             changed += ReadPixel(bitmap, x, y) != bg ? 1 : 0;
     CHECK(changed > 0);
+
+    auto checkRejected = [&](iTJSDispatch2* malformed)
+    {
+        bool rejected = false;
+        try
+        {
+            bitmap.DrawGlyph(malformed, tTVPRect(0, 0, 16, 16), 2, 3, 0xffffffffu,
+                             bmAlphaOnAlpha, 255, false, true);
+        }
+        catch (const TJS::eTJS&)
+        {
+            rejected = true;
+        }
+        CHECK(rejected);
+    };
+    checkRejected(nullptr);
+    TemporaryGlyphDispatch nonOctet;
+    nonOctet.nonOctetBitmap = true;
+    checkRejected(&nonOctet);
+    TemporaryGlyphDispatch truncated;
+    truncated.truncatedBitmap = true;
+    checkRejected(&truncated);
+    TemporaryGlyphDispatch negativeWidth;
+    negativeWidth.width = -1;
+    checkRejected(&negativeWidth);
+    TemporaryGlyphDispatch negativeHeight;
+    negativeHeight.height = -1;
+    checkRejected(&negativeHeight);
+}
+
+void TestCopy9Patch(iTVPRenderManager* mgr)
+{
+    TVPSetRenderManager(mgr);
+    tTVPBaseTexture source(12, 12, 32);
+    tTVPBaseTexture output(10, 10, 32);
+    const uint8_t transparent[4] = {0, 0, 0, 0};
+    FillBitmap(source, transparent);
+    FillBitmap(output, kBg);
+    for (int y = 1; y < 11; ++y)
+        for (int x = 1; x < 11; ++x)
+            SetPixel(source, x, y, kGreen);
+    SetPixel(source, 3, 0, kMagenta);
+    SetPixel(source, 0, 3, kMagenta);
+    tTVPRect margin;
+    CHECK(output.Copy9Patch(&source, margin));
+    const uint32_t green = PackPixel(kGreen);
+    for (int y = 0; y < 10; ++y)
+        for (int x = 0; x < 10; ++x)
+            CHECK(ReadPixel(output, x, y) == green);
+}
+
+void TestDirectTrianglesKeepPixelEdges(iTVPRenderManager* mgr)
+{
+    TVPSetRenderManager(mgr);
+    tTVPBaseTexture direct(12, 12, 32);
+    tTVPBaseTexture affine(12, 12, 32);
+    tTVPBaseTexture source(4, 4, 32);
+    FillBitmap(direct, kBg);
+    FillBitmap(affine, kBg);
+    FillBitmap(source, kGreen);
+
+    const tTVPPointD srcPoints[6] = {{0, 0}, {4, 0}, {0, 4}, {4, 0}, {0, 4}, {4, 4}};
+    const tTVPPointD dstPoints[6] = {{3, 3}, {7, 3}, {3, 7}, {7, 3}, {3, 7}, {7, 7}};
+    tRenderTexQuadArray::Element element(source.GetTexture(), srcPoints);
+    const int stretchType = mgr->EnumParameterID("StretchType");
+    mgr->SetParameterInt(stretchType, stNearest);
+    mgr->OperateTriangles(mgr->GetRenderMethod(255, false, bmCopy), 2, direct.GetTexture(),
+                          nullptr, tTVPRect(0, 0, 12, 12), dstPoints,
+                          tRenderTexQuadArray(&element, 1));
+    for (int y = 0; y < 12; ++y)
+        for (int x = 0; x < 12; ++x)
+            CHECK(ReadPixel(direct, x, y) ==
+                  (x >= 3 && x < 7 && y >= 3 && y < 7 ? PackPixel(kGreen) : PackPixel(kBg)));
+
+    t2DAffineMatrix matrix{};
+    matrix.a = 1.0;
+    matrix.d = 1.0;
+    matrix.tx = 3.0;
+    matrix.ty = 3.0;
+    tTVPRect updated;
+    CHECK(affine.AffineBlt(tTVPRect(0, 0, 12, 12), &source, tTVPRect(0, 0, 4, 4), matrix,
+                           bmCopy, 255, &updated, false, stNearest, false, 0));
+    CHECK(ReadPixel(affine, 0, 0) == PackPixel(kBg));
+    CHECK(ReadPixel(affine, 11, 11) == PackPixel(kBg));
+    CHECK(ReadPixel(affine, 5, 5) == PackPixel(kGreen));
 }
 
 struct Bounds
@@ -560,6 +654,8 @@ void InitFonts(const std::string& dir)
     TVPSetCurrentDirectory(TVPProjectDir);
     TVPInitFontNames();
     CHECK(!TVPGetDefaultFontName().IsEmpty());
+    CHECK(TVPGetDefaultFontName() == ttstr(TJS_N("TVP User Fallback")));
+    CHECK(TVPGetSecondaryFontName() == ttstr(TJS_N("TVP Bundled Fallback")));
     CHECK(TVPEnumFontsProc(TJS_N("primary.ttf")) > 0);
     CHECK(TVPFindFont(TJS_N("KrPrimary")) != nullptr);
 }
@@ -939,6 +1035,7 @@ void TestFontScenarios(iTVPRenderManager* mgr)
     for (int i = 0; i < 3; ++i)
     {
         TVPSettings.font_scale = scales[i];
+        CHECK(TVPFontPixelHeight(0) == 0);
         CHECK(TVPFontPixelHeight(-20) ==
               (i == 0 ? 12 : (i == 1 ? 20 : 25)));
         dynamic[i] = MeasurePixels(RenderText(mgr, "KrPrimary", "A", nullptr, scales[i]), 48);
@@ -1123,6 +1220,11 @@ int main(int argc, char** argv)
     {
         TestAffineRotation(mgr, backend.c_str());
         TestDrawGlyphTemporaryGetter(mgr);
+        if (backend == "wgpu")
+        {
+            TestCopy9Patch(mgr);
+            TestDirectTrianglesKeepPixelEdges(mgr);
+        }
         TestFontScenarios(mgr);
     }
     catch (const TJS::eTJS& e)
@@ -1144,7 +1246,7 @@ int main(int argc, char** argv)
         krkrwgpu3::wg::Close();
 #endif
     for (const char* name : {"primary.ttf", "fallback.ttf", "valid.tft", "huge.tft",
-                             "exact_budget.tft", "over_budget.tft"})
+                             "exact_budget.tft", "below_budget.tft", "over_budget.tft"})
         TVPDeleteFile(dir + "/" + name);
     TVPDeleteFolder(dir);
     std::printf("RenderFontContract passed backend=%s\n", backend.c_str());

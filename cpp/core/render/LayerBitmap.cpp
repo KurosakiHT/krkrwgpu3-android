@@ -1287,7 +1287,7 @@ bool iTVPBaseBitmap::AffineBlt(tTVPRect destrect,
         tRenderTexQuadArray::Element(ref->GetTexture(), refpt)};
     iTVPTexture2D* reftex = GetTexture();
     mgr->OperateTriangles(_method, 2, GetTextureForRender(_method->IsBlendTarget(), &destrect),
-                          reftex, destrect, dstpt, tRenderTexQuadArray(src_tex));
+                          reftex, destrect, dstpt, tRenderTexQuadArray(src_tex), true);
     if (updaterect)
         *updaterect = destrect;
     return true;
@@ -2811,6 +2811,8 @@ void tTVPNativeBaseBitmap::DrawGlyph(iTJSDispatch2* glyph,
 {
     if (!Is32BPP())
         TVPThrowExceptionMessage(TVPInvalidOperationFor8BPP);
+    if (!glyph)
+        TVPThrowExceptionMessage(TVPFaildGlyphForDrawGlyph);
 
     if (bltmode == bmAlphaOnAlpha)
     {
@@ -2864,8 +2866,17 @@ void tTVPNativeBaseBitmap::DrawGlyph(iTJSDispatch2* glyph,
     tTJSVariant bitmap;
     if (TJS_FAILED(glyph->PropGetByNum(TJS_MEMBERMUSTEXIST, GLYPH_BITMAP, &bitmap, glyph)))
         TVPThrowExceptionMessage(TVPFaildGlyphForDrawGlyph);
+    if (bitmap.Type() != tvtOctet)
+        TVPThrowExceptionMessage(TVPFaildGlyphForDrawGlyph);
     tTJSVariantOctet* o = bitmap.AsOctetNoAddRef();
-    if (!o)
+    const tjs_int glyphWidth = glyphitem[GLYPH_WIDTH];
+    const tjs_int glyphHeight = glyphitem[GLYPH_HEIGHT];
+    constexpr uint64_t maxGlyphBitmapBytes = 64u * 1024u * 1024u;
+    if (!o || !o->GetData() || glyphWidth <= 0 || glyphHeight <= 0 ||
+        static_cast<uint64_t>(glyphWidth) * static_cast<uint64_t>(glyphHeight) >
+            maxGlyphBitmapBytes ||
+        o->GetLength() < static_cast<uint64_t>(glyphWidth) *
+                             static_cast<uint64_t>(glyphHeight))
         TVPThrowExceptionMessage(TVPFaildGlyphForDrawGlyph);
 
     tjs_int numcolor = 256;
@@ -2893,10 +2904,10 @@ void tTVPNativeBaseBitmap::DrawGlyph(iTJSDispatch2* glyph,
         tGlyphMetrics metrics;
         metrics.CellIncX = glyphitem[GLYPH_INCX];
         metrics.CellIncY = glyphitem[GLYPH_INCY];
-        data = new tTVPCharacterData(o->GetData(), glyphitem[GLYPH_WIDTH],
+        data = new tTVPCharacterData(o->GetData(), glyphWidth,
                                      glyphitem[GLYPH_ORIGINX] + AscentOfsX,
-                                     -glyphitem[GLYPH_ORIGINY] + AscentOfsY, glyphitem[GLYPH_WIDTH],
-                                     glyphitem[GLYPH_HEIGHT], metrics, numcolor > 256);
+                                     -glyphitem[GLYPH_ORIGINY] + AscentOfsY, glyphWidth,
+                                     glyphHeight, metrics, numcolor > 256);
 
         data->Antialiased = aa;
         data->Blured = false;
@@ -2915,9 +2926,9 @@ void tTVPNativeBaseBitmap::DrawGlyph(iTJSDispatch2* glyph,
             {
                 // blured shadow
                 shadow = new tTVPCharacterData(
-                    o->GetData(), glyphitem[GLYPH_WIDTH], glyphitem[GLYPH_ORIGINX] + AscentOfsX,
-                    -glyphitem[GLYPH_ORIGINY] + AscentOfsY, glyphitem[GLYPH_WIDTH],
-                    glyphitem[GLYPH_HEIGHT], metrics, numcolor > 256);
+                    o->GetData(), glyphWidth, glyphitem[GLYPH_ORIGINX] + AscentOfsX,
+                    -glyphitem[GLYPH_ORIGINY] + AscentOfsY, glyphWidth,
+                    glyphHeight, metrics, numcolor > 256);
                 shadow->Antialiased = aa;
                 shadow->Blured = true;
                 shadow->BlurWidth = shwidth;

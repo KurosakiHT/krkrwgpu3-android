@@ -32,6 +32,8 @@ static bool ParseFontScale(const std::string& value, double& scale)
 
 int TVPFontPixelHeight(int height)
 {
+    if (height == 0)
+        return 0;
     if (TVPSettings.font_scale == 1.0)
         return height == std::numeric_limits<int>::min() ? std::numeric_limits<int>::max()
                                                          : std::abs(height);

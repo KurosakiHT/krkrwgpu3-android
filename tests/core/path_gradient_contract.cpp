@@ -52,7 +52,7 @@ void Channels(uint32_t pixel, int& a, int& r, int& g, int& b)
     b = static_cast<int>(pixel & 0xffu);
 }
 
-uint32_t ReadPixel(plutovg_surface_t* surface, float originX, float originY, int x, int y)
+uint32_t ReadPixel(plutovg_surface_t* surface, double originX, double originY, int x, int y)
 {
     const int width = plutovg_surface_get_width(surface);
     const int height = plutovg_surface_get_height(surface);
@@ -67,7 +67,7 @@ uint32_t ReadPixel(plutovg_surface_t* surface, float originX, float originY, int
     return pixel;
 }
 
-uint32_t SampleAt(plutovg_surface_t* surface, float originX, float originY, double x, double y)
+uint32_t SampleAt(plutovg_surface_t* surface, double originX, double originY, double x, double y)
 {
     const int sx = static_cast<int>(std::floor(x - originX));
     const int sy = static_cast<int>(std::floor(y - originY));
@@ -87,7 +87,7 @@ void TestMultiColorTriangle()
 {
     const float points[] = {1.0f, 1.0f, 65.0f, 1.0f, 1.0f, 65.0f};
     const uint32_t colors[] = {0xFFFF0000u, 0xFF00FF00u, 0xFF0000FFu};
-    float originX = 0.0f, originY = 0.0f;
+    double originX = 0.0, originY = 0.0;
     SurfacePtr surface(path_gradient::createSurface(points, 3, colors, 3, nullptr, false, 0,
                                                      originX, originY));
     CHECK(surface != nullptr);
@@ -116,6 +116,23 @@ void TestMultiColorTriangle()
     CHECK(ReadPixel(surface.get(), originX, originY, 65, 65) == 0u);
 }
 
+void TestLargeCoordinateOriginPrecision()
+{
+    const float x = 20000000.0f;
+    const float y = 24000000.0f;
+    const float points[] = {x, y, x + 8.0f, y, x, y + 8.0f};
+    const uint32_t colors[] = {0xFFFF0000u, 0xFF00FF00u, 0xFF0000FFu};
+    double originX = 0.0;
+    double originY = 0.0;
+    SurfacePtr surface(path_gradient::createSurface(points, 3, colors, 3, nullptr, false, 0,
+                                                     originX, originY));
+    CHECK(surface != nullptr);
+    CHECK(originX == std::floor(static_cast<double>(x)) - 1.0);
+    CHECK(originY == std::floor(static_cast<double>(y)) - 1.0);
+    CHECK(plutovg_surface_get_width(surface.get()) == 10);
+    CHECK(plutovg_surface_get_height(surface.get()) == 10);
+}
+
 void TestHsvFanAndCenterColor()
 {
     constexpr int count = 6;
@@ -129,7 +146,7 @@ void TestHsvFanAndCenterColor()
         points[i * 2] = static_cast<float>(cx + radius * std::cos(angle));
         points[i * 2 + 1] = static_cast<float>(cy + radius * std::sin(angle));
     }
-    float originX = 0.0f, originY = 0.0f;
+    double originX = 0.0, originY = 0.0;
     SurfacePtr surface(path_gradient::createSurface(points, count, colors, count, nullptr, false,
                                                      0, originX, originY));
     CHECK(surface != nullptr);
@@ -231,7 +248,7 @@ void TestLargeHsvRings()
             ringPoints[i * 2 + 1] = static_cast<float>(cy + radius * std::sin(angle));
         }
         const auto start = std::chrono::steady_clock::now();
-        float originX = 0.0f, originY = 0.0f;
+        double originX = 0.0, originY = 0.0;
         SurfacePtr surface(path_gradient::createSurface(ringPoints, count, colors, count, nullptr,
                                                         false, 0, originX, originY,
                                                         path_gradient::Limits{}));
@@ -257,7 +274,7 @@ void TestEdgeExtensionBand()
     const float points[] = {10.0f, 10.0f, 110.0f, 10.0f, 10.0f, 110.0f};
     const uint32_t colors[] = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
     const float center[] = {10.0f, 10.0f};
-    float originX = 0.0f, originY = 0.0f;
+    double originX = 0.0, originY = 0.0;
     SurfacePtr surface(path_gradient::createSurface(points, 3, colors, 3, center, true, 0xFFFFFFFFu,
                                                     originX, originY));
     CHECK(surface != nullptr);
@@ -276,7 +293,7 @@ void TestEdgeExtensionBand()
 void TestDegenerateAndExtremeInputs()
 {
     const uint32_t color = 0xFFFF0000u;
-    float originX = 0.0f, originY = 0.0f;
+    double originX = 0.0, originY = 0.0;
     {
         const float collinear[] = {0.0f, 0.0f, 10.0f, 10.0f, 20.0f, 20.0f};
         CHECK(path_gradient::createSurface(collinear, 3, &color, 1, nullptr, false, 0, originX,
@@ -340,7 +357,7 @@ void TestLimits()
                                        path_gradient::kMaxWorkUnits + 1));
 
     const uint32_t color = 0xFFFFFFFFu;
-    float originX = 0.0f, originY = 0.0f;
+    double originX = 0.0, originY = 0.0;
     {
         // 3002x3002 > kMaxSurfacePixels; rejected before surface allocation.
         const float hugeArea[] = {0.0f, 0.0f, 3000.0f, 0.0f, 0.0f, 3000.0f};
@@ -410,6 +427,7 @@ void TestLimits()
 int main()
 {
     TestMultiColorTriangle();
+    TestLargeCoordinateOriginPrecision();
     TestHsvFanAndCenterColor();
     TestLargeHsvRings();
     TestEdgeExtensionBand();

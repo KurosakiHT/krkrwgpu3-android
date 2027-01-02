@@ -414,6 +414,7 @@ struct DrawCmd {
     stencil_ref: u32,
     stencil_write_mask: u8,
     alpha_threshold: f32,
+    nearest: bool,
     vertex_offset: u32,
     index_offset: u32,
     index_count: u32,
@@ -448,7 +449,7 @@ pub struct MeshDraw<'a> {
     /// Motion extension bits (0 = disabled): bits 2..3 stencil mode, bits 4..11
     /// stencil reference, bits 12..19 stencil write mask, bits 20..27 alpha test
     /// threshold, bit 28 stencil-clear command. Bits 29..30 select UV bounds
-    /// (0 disabled, 1 whole mesh, 2 per quad). See rust/presenter/krwg.h.
+    /// (0 disabled, 1 whole mesh, 2 per quad), bit 31 selects nearest sampling.
     pub flags: u32,
     pub blend: u32,
     pub opacity: f32,
@@ -1397,7 +1398,7 @@ impl Renderer {
     }
 
     pub fn draw_mesh(&mut self, draw: &MeshDraw<'_>) -> bool {
-        let uv_mode = draw.flags >> 29;
+        let uv_mode = (draw.flags >> 29) & 3;
         if uv_mode > 2
             || !draw.opacity.is_finite()
             || !draw.modulation.iter().all(|v| v.is_finite())
@@ -1575,6 +1576,7 @@ impl Renderer {
             stencil_ref,
             stencil_write_mask,
             alpha_threshold: alpha_test as f32 / 255.0,
+            nearest: draw.flags & (1 << 31) != 0,
             vertex_offset,
             index_offset,
             index_count: draw.indices.len() as u32,
@@ -1889,6 +1891,9 @@ impl Renderer {
         }
         if draw.blend.force_opaque() {
             flags |= 32;
+        }
+        if draw.nearest {
+            flags |= 64;
         }
         out[0..4].copy_from_slice(&draw.target_w.to_le_bytes());
         out[4..8].copy_from_slice(&draw.target_h.to_le_bytes());
