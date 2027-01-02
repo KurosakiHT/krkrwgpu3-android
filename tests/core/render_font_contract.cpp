@@ -601,6 +601,11 @@ void WriteFontFixtures(const std::string& dir)
     exactBudget.Raw.assign(static_cast<size_t>(exactBudget.Width) * exactBudget.Height, 64);
     WriteBytes(dir + "/exact_budget.tft", MakeTft({exactBudget}));
 
+    TftGlyph belowBudget = exactBudget;
+    belowBudget.Height = 2047;
+    belowBudget.Raw.assign(static_cast<size_t>(belowBudget.Width) * belowBudget.Height, 64);
+    WriteBytes(dir + "/below_budget.tft", MakeTft({belowBudget}));
+
     TftGlyph overBudget = exactBudget;
     overBudget.Height = 2049;
     overBudget.Raw.clear();
@@ -986,6 +991,18 @@ void TestFontScenarios(iTVPRenderManager* mgr)
         FillBitmap(bmp, kBg);
         bmp.SetFont(MakeFont("KrPrimary", -14));
         bmp.MapPrerenderedFont(TJS_N("exact_budget.tft"));
+        bmp.DrawTextSingle(tTVPRect(0, 0, 32, 32), 2, 2, ttstr(TJS_N("X")), 0xffffffffu,
+                           bmAlphaOnAlpha, 255, false, true);
+        CHECK(MeasureChanged(bmp, kBg).count > 0);
+    }
+    for (double scale : {0.5, 1.0})
+    {
+        TVPSettings.font_scale = scale;
+        TVPClearFontCache();
+        tTVPBaseTexture bmp(32, 32, 32);
+        FillBitmap(bmp, kBg);
+        bmp.SetFont(MakeFont("KrPrimary", -14));
+        bmp.MapPrerenderedFont(TJS_N("below_budget.tft"));
         bmp.DrawTextSingle(tTVPRect(0, 0, 32, 32), 2, 2, ttstr(TJS_N("X")), 0xffffffffu,
                            bmAlphaOnAlpha, 255, false, true);
         CHECK(MeasureChanged(bmp, kBg).count > 0);
