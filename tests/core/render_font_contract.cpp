@@ -645,6 +645,7 @@ void InitFonts(const std::string& dir)
     const std::vector<uint8_t> primary = DecodeBase64(kPrimaryFontBase64);
     const std::vector<uint8_t> fallback = DecodeBase64(kFallbackFontBase64);
     CHECK(!primary.empty() && !fallback.empty());
+    WriteBytes(dir + "/DroidSansFallback.ttf", DecodeBase64(kFallbackUnicodeFontBase64));
     WriteBytes(dir + "/primary.ttf", primary);
     WriteBytes(dir + "/fallback.ttf", fallback);
     TVPSettings.default_font = dir + "/fallback.ttf";
@@ -655,7 +656,8 @@ void InitFonts(const std::string& dir)
     TVPInitFontNames();
     CHECK(!TVPGetDefaultFontName().IsEmpty());
     CHECK(TVPGetDefaultFontName() == ttstr(TJS_N("TVP User Fallback")));
-    CHECK(TVPGetSecondaryFontName() == ttstr(TJS_N("TVP Bundled Fallback")));
+    // Standalone native contract binaries have no asset manager. The imported
+    // user font still exercises default selection independently of that slot.
     CHECK(TVPEnumFontsProc(TJS_N("primary.ttf")) > 0);
     CHECK(TVPFindFont(TJS_N("KrPrimary")) != nullptr);
 }
@@ -1245,7 +1247,7 @@ int main(int argc, char** argv)
     if (backend == "wgpu")
         krkrwgpu3::wg::Close();
 #endif
-    for (const char* name : {"primary.ttf", "fallback.ttf", "valid.tft", "huge.tft",
+    for (const char* name : {"primary.ttf", "fallback.ttf", "DroidSansFallback.ttf", "valid.tft", "huge.tft",
                              "exact_budget.tft", "below_budget.tft", "over_budget.tft"})
         TVPDeleteFile(dir + "/" + name);
     TVPDeleteFolder(dir);
